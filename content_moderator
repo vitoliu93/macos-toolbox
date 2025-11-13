@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# content_moderator - Correct spelling and grammar errors in English text
+#
+# Usage:
+#   content_moderator [options] [text]
+#   echo "text" | content_moderator [options]
+#
+# Options:
+#   -q, --quiet   Do not print; use exit code only
+#
+# Input:  first arg or STDIN
+# Output: corrected text to STDOUT; diagnostics to STDERR
+# Exit:   0=success, 1=correction failed, 2=usage, 3=runtime
+# Deps:   call_kimi.sh
+
+set -euo pipefail
+IFS=$'\n\t'
+
+quiet=false
+
+# Parse flags
+while [ $# -gt 0 ]; do
+  case "${1:-}" in
+    -q|--quiet) quiet=true; shift ;;
+    --) shift; break ;;
+    -*) echo "Error: unknown option: $1" >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+
+# Read input: argument if provided, otherwise STDIN if piped
+if [ $# -gt 0 ]; then
+  input_text="$1"
+elif [ ! -t 0 ]; then
+  # Data is being piped in
+  input_text="$(cat)"
+else
+  echo "Error: no input. Provide an argument or pipe data." >&2
+  exit 2
+fi
+
+# Check if input is not empty
+if [ -z "$input_text" ]; then
+  echo "Error: input text is empty" >&2
+  exit 2
+fi
+
+system_prompt="You are an English spelling and grammar corrector. Only fix spelling mistakes and grammatical errors in the user's text. Do not change the meaning, rephrase, or rewrite the content. Preserve the original style and intent. Return only the corrected text without any additional commentary."
+
+# Call the Kimi API using the wrapper script
+corrected_text=$(call_kimi.sh "$input_text" "$system_prompt") || {
+  exit_code=$?
+  # call_kimi.sh already outputs error messages, so we just propagate the exit code
+  exit $exit_code
+}
+
+# Output the corrected text
+$quiet || printf '%s\n' "$corrected_text"
+
+# Check if correction appears to be successful (non-empty and potentially different from input)
+if [ -n "$corrected_text" ]; then
+  exit 0
+else
+  exit 1
+fi
