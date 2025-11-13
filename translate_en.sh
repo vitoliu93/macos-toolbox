@@ -19,6 +19,11 @@ IFS=$'\n\t'
 
 quiet=false
 
+# Resolve this script's directory to call sibling tools reliably
+# Prefer BASH_SOURCE when available (bash); fallback to $0 for sh
+_script_path="${BASH_SOURCE:-$0}"
+script_dir="$(CDPATH= cd -- "$(dirname -- "$_script_path")" && pwd -P)"
+
 # Parse flags
 while [ $# -gt 0 ]; do
   case "${1:-}" in
@@ -54,8 +59,8 @@ fi
 
 system_prompt="You are an expert Chinese-to-English translator. Restate the user's Chinese text in natural, idiomatic English that conveys the same intent. Provide only the translation without additional commentary."
 
-# Call the Kimi API using the wrapper script
-translation=$(call_kimi.sh "$input_text" "$system_prompt") || {
+# Call the Kimi API using the wrapper script (sibling file)
+translation="$("$script_dir"/call_kimi.sh "$input_text" "$system_prompt")" || {
   exit_code=$?
   # call_kimi.sh already outputs error messages, so we just propagate the exit code
   exit $exit_code
