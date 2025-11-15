@@ -62,8 +62,13 @@ system_prompt="You are an expert Chinese-to-English translator. Restate the user
 # Call the Kimi API using the wrapper script (sibling file)
 translation="$("$script_dir"/call_kimi.sh "$input_text" "$system_prompt")" || {
   exit_code=$?
-  # call_kimi.sh already outputs error messages, so we just propagate the exit code
-  exit $exit_code
+  # call_kimi.sh failed, try OpenRouter as fallback
+  echo "Warning: Kimi API failed (exit code $exit_code), trying OpenRouter fallback..." >&2
+  translation="$("$script_dir"/call_openrouter.sh "$input_text" "$system_prompt")" || {
+    fallback_exit_code=$?
+    echo "Error: Both Kimi and OpenRouter APIs failed (exit codes $exit_code, $fallback_exit_code)" >&2
+    exit $fallback_exit_code
+  }
 }
 
 # Output the translation
