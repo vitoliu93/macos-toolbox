@@ -44,9 +44,9 @@ fi
 
 # Detect presence of Chinese chars using Perl for Unicode handling
 if printf '%s' "$input_text" | perl -CS -Mutf8 -ne 'exit((/[\x{4E00}-\x{9FFF}]/)?0:1)'; then
-  $quiet || printf '%s\n' "zh"
+  $quiet || printf '%s' "zh"
   exit 0
 else
-  $quiet || printf '%s\n' "other"
+  $quiet || printf '%s' "other"
   exit 1
 fi
