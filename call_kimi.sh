@@ -22,10 +22,19 @@ quiet=false
 # Parse flags
 while [ $# -gt 0 ]; do
   case "${1:-}" in
-    -q|--quiet) quiet=true; shift ;;
-    --) shift; break ;;
-    -*) echo "Error: unknown option: $1" >&2; exit 2 ;;
-    *) break ;;
+  -q | --quiet)
+    quiet=true
+    shift
+    ;;
+  --)
+    shift
+    break
+    ;;
+  -*)
+    echo "Error: unknown option: $1" >&2
+    exit 2
+    ;;
+  *) break ;;
   esac
 done
 
@@ -45,7 +54,7 @@ fi
 if [ $# -gt 0 ]; then
   system_prompt="$1"
 else
-  system_prompt="You are a helpful AI assistant. Provide clear, concise responses to the user's questions."
+  system_prompt="You are a helpful AI assistant. Provide clear, concise responses to the user's questions, without any slop text, summary."
 fi
 
 # Check if API key is available
@@ -60,7 +69,7 @@ if [ -z "$user_prompt" ]; then
   exit 2
 fi
 
-MODEL_ID="${MOONSHOT_MODEL_ID:-kimi-k2-turbo-preview}"
+MODEL_ID="${MOONSHOT_MODEL_ID:-kimi-k2.5}"
 API_KEY="$MOONSHOT_API_KEY"
 
 default_base_url="https://api.moonshot.cn/v1"
@@ -71,17 +80,18 @@ base_url="${base_url%/}"
 API_ENDPOINT="$base_url/chat/completions"
 
 # Prepare the JSON payload
-json_payload=$(jq -n \
-  --arg model "$MODEL_ID" \
-  --arg sys "$system_prompt" \
-  --arg user "$user_prompt" \
-  '{
+json_payload=$(
+  jq -n \
+    --arg model "$MODEL_ID" \
+    --arg sys "$system_prompt" \
+    --arg user "$user_prompt" \
+    '{
     model: $model,
-    temperature: 0,
     messages: [
       { role: "system", content: $sys },
       { role: "user", content: $user }
-    ]
+    ],
+    "thinking": {"type": "disabled"}
   }'
 )
 

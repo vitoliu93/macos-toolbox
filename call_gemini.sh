@@ -60,7 +60,7 @@ if [ -z "$user_prompt" ]; then
   exit 2
 fi
 
-MODEL_ID="${GEMINI_MODEL_ID:-gemini-2.5-flash-lite}"
+MODEL_ID="${GEMINI_MODEL_ID:-gemini-3-flash-preview}"
 API_KEY="$GEMINI_API_KEY"
 
 default_base_url="https://generativelanguage.googleapis.com/v1beta/openai"
