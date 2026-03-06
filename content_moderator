@@ -11,7 +11,7 @@
 # Input:  first arg or STDIN
 # Output: corrected text to STDOUT; diagnostics to STDERR
 # Exit:   0=success, 1=correction failed, 2=usage, 3=runtime
-# Deps:   call_kimi.sh
+# Deps:   call_llm --provider kimi
 
 set -euo pipefail
 IFS=$'\n\t'
@@ -47,10 +47,10 @@ fi
 
 system_prompt="You are an English spelling and grammar corrector. Only fix spelling mistakes and grammatical errors in the user's text. Do not change the meaning, rephrase, or rewrite the content. Preserve the original style and intent. Return only the corrected text without any additional commentary."
 
-# Call the Kimi API using the wrapper script
-corrected_text=$(call_kimi.sh "$input_text" "$system_prompt") || {
+# Call the Kimi provider through the Rust CLI
+corrected_text=$(call_llm --provider kimi "$input_text" "$system_prompt") || {
   exit_code=$?
-  # call_kimi.sh already outputs error messages, so we just propagate the exit code
+  # call_llm already outputs error messages, so we just propagate the exit code
   exit $exit_code
 }
 

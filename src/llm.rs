@@ -1,0 +1,177 @@
+use serde_json::{Value, json};
+use std::io::{self, IsTerminal, Read};
+use std::process::Command;
+
+pub struct PromptInput {
+    pub user_prompt: String,
+    pub system_prompt: String,
+}
+
+struct ProviderConfig {
+    api_key: String,
+    model: String,
+    url: String,
+    extra: Value,
+}
+
+pub fn normalize_provider(provider: &str) -> Result<&str, String> {
+    match provider {
+        "kimi" | "cerebras" | "gemini" | "openrouter" | "llm" => Ok(provider),
+        _ => Err(format!("Unknown provider: {provider}")),
+    }
+}
+
+pub fn read_prompt_input(
+    user_arg: Option<&str>,
+    system_arg: Option<&str>,
+    missing_message: &str,
+    empty_message: &str,
+    default_system_prompt: &str,
+) -> Result<PromptInput, String> {
+    let user_prompt = if let Some(value) = user_arg {
+        value.to_owned()
+    } else if io::stdin().is_terminal() {
+        return Err(missing_message.to_owned());
+    } else {
+        let mut buffer = String::new();
+        io::stdin()
+            .read_to_string(&mut buffer)
+            .map_err(|err| format!("Error: failed to read stdin: {err}"))?;
+        buffer
+    };
+
+    if user_prompt.is_empty() {
+        return Err(empty_message.to_owned());
+    }
+
+    Ok(PromptInput {
+        user_prompt,
+        system_prompt: system_arg.unwrap_or(default_system_prompt).to_owned(),
+    })
+}
+
+pub fn invoke_provider(provider: &str, user_prompt: &str, system_prompt: &str) -> Result<String, String> {
+    let config = provider_config(provider)?;
+    let payload = payload_json(&config.model, system_prompt, user_prompt, &config.extra).to_string();
+
+    let output = Command::new("curl")
+        .arg("-sS")
+        .arg("-X")
+        .arg("POST")
+        .arg(&config.url)
+        .arg("-H")
+        .arg("Content-Type: application/json")
+        .arg("-H")
+        .arg(format!("Authorization: Bearer {}", config.api_key))
+        .arg("-d")
+        .arg(payload)
+        .output()
+        .map_err(|err| format!("Error: failed to call provider: {err}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if !stderr.is_empty() {
+            return Err(stderr);
+        }
+        return Err(format!("Error: provider request failed: {provider}"));
+    }
+
+    let body = String::from_utf8_lossy(&output.stdout).to_string();
+    Ok(extract_content(&body))
+}
+
+fn provider_config(provider: &str) -> Result<ProviderConfig, String> {
+    match provider {
+        "kimi" => Ok(ProviderConfig {
+            api_key: std::env::var("MOONSHOT_API_KEY").unwrap_or_default(),
+            model: std::env::var("MOONSHOT_MODEL_ID").unwrap_or_else(|_| "moonshot-v1-8k".to_owned()),
+            url: format!(
+                "{}/chat/completions",
+                std::env::var("MOONSHOT_BASE_URL").unwrap_or_else(|_| "https://api.moonshot.cn/v1".to_owned())
+            ),
+            extra: json!({ "thinking": { "type": "disabled" } }),
+        }),
+        "cerebras" => Ok(ProviderConfig {
+            api_key: std::env::var("CEREBRAS_API_KEY").unwrap_or_default(),
+            model: std::env::var("CEREBRAS_MODEL_ID").unwrap_or_else(|_| "llama3.1-8b".to_owned()),
+            url: format!(
+                "{}/chat/completions",
+                std::env::var("CEREBRAS_BASE_URL")
+                    .unwrap_or_else(|_| "https://api.cerebras.ai/v1".to_owned())
+            ),
+            extra: json!({}),
+        }),
+        "gemini" | "llm" => Ok(ProviderConfig {
+            api_key: std::env::var("GEMINI_API_KEY").unwrap_or_default(),
+            model: std::env::var("GEMINI_MODEL_ID").unwrap_or_else(|_| "gemini-2.5-flash".to_owned()),
+            url: format!(
+                "{}/chat/completions",
+                std::env::var("GEMINI_BASE_URL").unwrap_or_else(|_| {
+                    "https://generativelanguage.googleapis.com/v1beta/openai".to_owned()
+                })
+            ),
+            extra: json!({}),
+        }),
+        "openrouter" => Ok(ProviderConfig {
+            api_key: std::env::var("OPENROUTER_API_KEY").unwrap_or_default(),
+            model: std::env::var("OPENROUTER_MODEL_ID")
+                .unwrap_or_else(|_| "openai/gpt-4o-mini".to_owned()),
+            url: format!(
+                "{}/chat/completions",
+                std::env::var("OPENROUTER_BASE_URL")
+                    .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_owned())
+            ),
+            extra: json!({}),
+        }),
+        _ => Err(format!("Unknown provider: {provider}")),
+    }
+}
+
+fn payload_json(model: &str, system_prompt: &str, user_prompt: &str, extra: &Value) -> Value {
+    let mut payload = json!({
+        "model": model,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt }
+        ]
+    });
+
+    if let (Some(target), Some(extra_map)) = (payload.as_object_mut(), extra.as_object()) {
+        for (key, value) in extra_map {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+
+    payload
+}
+
+fn extract_content(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| value.get("choices")?.get(0)?.get("message")?.get("content")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| body.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{extract_content, normalize_provider, payload_json};
+    use serde_json::json;
+
+    #[test]
+    fn normalizes_provider_name() {
+        assert_eq!(normalize_provider("kimi").unwrap(), "kimi");
+        assert_eq!(normalize_provider("llm").unwrap(), "llm");
+    }
+
+    #[test]
+    fn merges_extra_payload_fields() {
+        let payload = payload_json("m", "sys", "user", &json!({"thinking": {"type": "disabled"}}));
+        assert_eq!(payload["thinking"]["type"], "disabled");
+    }
+
+    #[test]
+    fn extracts_chat_content() {
+        let body = r#"{"choices":[{"message":{"content":"hello"}}]}"#;
+        assert_eq!(extract_content(body), "hello");
+    }
+}
