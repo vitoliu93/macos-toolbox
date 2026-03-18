@@ -84,7 +84,7 @@ fn provider_config(provider: &str) -> Result<ProviderConfig, String> {
     match provider {
         "kimi" => Ok(ProviderConfig {
             api_key: std::env::var("MOONSHOT_API_KEY").unwrap_or_default(),
-            model: std::env::var("MOONSHOT_MODEL_ID").unwrap_or_else(|_| "moonshot-v1-8k".to_owned()),
+            model: std::env::var("MOONSHOT_MODEL_ID").unwrap_or_else(|_| "kimi-k2.5".to_owned()),
             url: format!(
                 "{}/chat/completions",
                 std::env::var("MOONSHOT_BASE_URL").unwrap_or_else(|_| "https://api.moonshot.cn/v1".to_owned())
