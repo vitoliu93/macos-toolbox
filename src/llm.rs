@@ -52,19 +52,25 @@ pub fn read_prompt_input(
 
 pub fn invoke_provider(provider: &str, user_prompt: &str, system_prompt: &str) -> Result<String, String> {
     let config = provider_config(provider)?;
+    call_provider(config, user_prompt, system_prompt)
+}
+
+pub fn invoke_with_model(provider: &str, model: &str, user_prompt: &str, system_prompt: &str) -> Result<String, String> {
+    let mut config = provider_config(provider)?;
+    config.model = model.to_owned();
+    call_provider(config, user_prompt, system_prompt)
+}
+
+fn call_provider(config: ProviderConfig, user_prompt: &str, system_prompt: &str) -> Result<String, String> {
     let payload = payload_json(&config.model, system_prompt, user_prompt, &config.extra).to_string();
 
     let output = Command::new("curl")
         .arg("-sS")
-        .arg("-X")
-        .arg("POST")
+        .arg("-X").arg("POST")
         .arg(&config.url)
-        .arg("-H")
-        .arg("Content-Type: application/json")
-        .arg("-H")
-        .arg(format!("Authorization: Bearer {}", config.api_key))
-        .arg("-d")
-        .arg(payload)
+        .arg("-H").arg("Content-Type: application/json")
+        .arg("-H").arg(format!("Authorization: Bearer {}", config.api_key))
+        .arg("-d").arg(payload)
         .output()
         .map_err(|err| format!("Error: failed to call provider: {err}"))?;
 
@@ -73,11 +79,11 @@ pub fn invoke_provider(provider: &str, user_prompt: &str, system_prompt: &str) -
         if !stderr.is_empty() {
             return Err(stderr);
         }
-        return Err(format!("Error: provider request failed: {provider}"));
+        return Err("Error: provider request failed".to_owned());
     }
 
     let body = String::from_utf8_lossy(&output.stdout).to_string();
-    Ok(extract_content(&body))
+    extract_content(&body)
 }
 
 fn provider_config(provider: &str) -> Result<ProviderConfig, String> {
@@ -145,11 +151,18 @@ fn payload_json(model: &str, system_prompt: &str, user_prompt: &str, extra: &Val
     payload
 }
 
-fn extract_content(body: &str) -> String {
-    serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|value| value.get("choices")?.get(0)?.get("message")?.get("content")?.as_str().map(str::to_owned))
-        .unwrap_or_else(|| body.to_owned())
+fn extract_content(body: &str) -> Result<String, String> {
+    let value: Value = serde_json::from_str(body)
+        .map_err(|_| format!("Error: invalid JSON response: {body}"))?;
+
+    value
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| format!("Error: unexpected response: {body}"))
 }
 
 #[cfg(test)]
@@ -172,6 +185,12 @@ mod tests {
     #[test]
     fn extracts_chat_content() {
         let body = r#"{"choices":[{"message":{"content":"hello"}}]}"#;
-        assert_eq!(extract_content(body), "hello");
+        assert_eq!(extract_content(body).unwrap(), "hello");
+    }
+
+    #[test]
+    fn errors_on_api_error_response() {
+        let body = r#"{"error":{"code":404,"message":"model not found"}}"#;
+        assert!(extract_content(body).is_err());
     }
 }

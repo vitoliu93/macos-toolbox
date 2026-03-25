@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use vito_bin::llm;
 
 fn main() -> ExitCode {
     let cli = match parse_cli() {
@@ -115,7 +116,22 @@ fn fetch_json_and_derive_filename(url: &str) -> Result<(String, String), String>
         .and_then(|c| c.as_str())
         .unwrap_or(&body);
 
-    let filename = title_to_filename(title);
+    let tentative_filename = title_to_filename(title);
+    let effective_title = if tentative_filename.len() > 60 {
+        let context: String = content.chars().take(500).collect();
+        let user_prompt = format!("{}\n\n{}", title, context);
+        let system_prompt = "Output ONLY a short title that captures the core topic. Use the same language as the content. Keep it under 25 characters total. No quotes, no punctuation, no explanation.";
+        let raw = match llm::invoke_with_model("gemini", "models/gemini-3.1-flash-lite-preview", &user_prompt, system_prompt) {
+            Ok(summary) => summary.trim().to_owned(),
+            Err(_) => title.chars().take(25).collect(),
+        };
+        // hard cap regardless of LLM output
+        raw.chars().take(25).collect()
+    } else {
+        title.to_owned()
+    };
+
+    let filename = title_to_filename(&effective_title);
     Ok((filename, content.to_string()))
 }
 
