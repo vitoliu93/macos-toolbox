@@ -37,12 +37,40 @@ enum ActivationPolicy {
     Unknown,
 }
 
+const PRESERVED_APP_NAMES: &[&str] = &[
+    "AccessibilityUIServer",
+    "AirPlayUIAgent",
+    "AppSSOAgent",
+    "AquaAppearanceHelper",
+    "BackgroundTaskManagementAgent",
+    "ControlCenter",
+    "coreautha",
+    "CoreLocationAgent",
+    "CoreServicesUIAgent",
+    "Dock",
+    "Keychain Circle Notification",
+    "loginwindow",
+    "NotificationCenter",
+    "PowerChime",
+    "SoftwareUpdateNotificationManager",
+    "Spotlight",
+    "SystemUIServer",
+    "talagentd",
+    "TextInputMenuAgent",
+    "TextInputSwitcher",
+    "UniversalControl",
+    "UserNotificationCenter",
+    "WallpaperAgent",
+    "WiFiAgent",
+    "WindowManager",
+];
+
 pub fn list_apps() -> Result<Vec<RunningApp>, String> {
     let processes = running_processes()?;
     let mut names = HashSet::new();
     let mut apps = Vec::new();
 
-    for group in group_processes(processes) {
+    for group in available_groups(processes) {
         if names.insert(group.display_name.clone()) {
             apps.push(RunningApp {
                 name: group.display_name,
@@ -80,7 +108,7 @@ pub fn read_targets(args: &[String]) -> Result<Vec<String>, String> {
 }
 
 pub fn quit_apps(targets: &[String]) -> Result<(), String> {
-    let groups = group_processes(running_processes()?);
+    let groups = available_groups(running_processes()?);
     let by_name = groups
         .into_iter()
         .map(|group| (group.display_name.clone(), group))
@@ -122,6 +150,13 @@ fn running_processes() -> Result<Vec<RunningProcess>, String> {
     parse_running_processes(&output)
 }
 
+fn available_groups(processes: Vec<RunningProcess>) -> Vec<AppGroup> {
+    group_processes(processes)
+        .into_iter()
+        .filter(|group| !is_preserved_app(&group.display_name))
+        .collect()
+}
+
 fn group_processes(processes: Vec<RunningProcess>) -> Vec<AppGroup> {
     let mut grouped = HashMap::<String, Vec<RunningProcess>>::new();
 
@@ -144,6 +179,10 @@ fn group_processes(processes: Vec<RunningProcess>) -> Vec<AppGroup> {
             .then_with(|| lhs.display_name.cmp(&rhs.display_name))
     });
     groups
+}
+
+fn is_preserved_app(display_name: &str) -> bool {
+    PRESERVED_APP_NAMES.contains(&display_name)
 }
 
 fn build_group(identity: String, mut processes: Vec<RunningProcess>) -> AppGroup {
@@ -482,8 +521,9 @@ fn unique_suffix() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActivationPolicy, RunningProcess, app_name_from_path, group_processes,
-        outermost_app_path, parse_running_processes, primary_process, push_target,
+        ActivationPolicy, RunningProcess, app_name_from_path, available_groups,
+        group_processes, outermost_app_path, parse_running_processes, primary_process,
+        push_target,
     };
     use std::collections::HashSet;
 
@@ -569,6 +609,106 @@ mod tests {
         assert_eq!(groups[0].display_name, "WeChat");
         assert_eq!(groups[0].processes.len(), 3);
         assert_eq!(primary_process(&groups[0]).map(|process| process.pid), Some(101));
+    }
+
+    #[test]
+    fn available_groups_hide_preserved_apps() {
+        let groups = available_groups(vec![
+            process(
+                "WindowManager",
+                301,
+                ActivationPolicy::Regular,
+                Some("/System/Applications/WindowManager.app"),
+                Some("/System/Applications/WindowManager.app/Contents/MacOS/WindowManager"),
+            ),
+            process(
+                "WiFiAgent",
+                302,
+                ActivationPolicy::Accessory,
+                Some("/System/Library/CoreServices/WiFiAgent.app"),
+                Some("/System/Library/CoreServices/WiFiAgent.app/Contents/MacOS/WiFiAgent"),
+            ),
+            process(
+                "WeChat",
+                303,
+                ActivationPolicy::Regular,
+                Some("/Applications/WeChat.app"),
+                Some("/Applications/WeChat.app/Contents/MacOS/WeChat"),
+            ),
+        ]);
+
+        let names = groups
+            .iter()
+            .map(|group| group.display_name.as_str())
+            .collect::<Vec<_>>();
+
+        assert_eq!(names, vec!["WeChat"]);
+    }
+
+    #[test]
+    fn available_groups_keep_non_preserved_grouped_apps() {
+        let groups = available_groups(vec![
+            process(
+                "WeChat",
+                401,
+                ActivationPolicy::Regular,
+                Some("/Applications/WeChat.app"),
+                Some("/Applications/WeChat.app/Contents/MacOS/WeChat"),
+            ),
+            process(
+                "WeChatAppEx Helper (Renderer)",
+                402,
+                ActivationPolicy::Accessory,
+                Some("/Applications/WeChat.app"),
+                Some("/Applications/WeChat.app/Contents/Frameworks/WeChatAppEx Helper.app/Contents/MacOS/WeChatAppEx Helper"),
+            ),
+            process(
+                "Cursor",
+                403,
+                ActivationPolicy::Regular,
+                Some("/Applications/Cursor.app"),
+                Some("/Applications/Cursor.app/Contents/MacOS/Cursor"),
+            ),
+        ]);
+
+        let names = groups
+            .iter()
+            .map(|group| group.display_name.as_str())
+            .collect::<Vec<_>>();
+
+        assert_eq!(names, vec!["Cursor", "WeChat"]);
+    }
+
+    #[test]
+    fn available_groups_preserve_helper_grouping_for_regular_apps() {
+        let groups = available_groups(vec![
+            process(
+                "Bob",
+                501,
+                ActivationPolicy::Regular,
+                Some("/Applications/Bob.app"),
+                Some("/Applications/Bob.app/Contents/MacOS/Bob"),
+            ),
+            process(
+                "Bob Networking",
+                502,
+                ActivationPolicy::Accessory,
+                Some("/Applications/Bob.app"),
+                Some("/Applications/Bob.app/Contents/Frameworks/Bob Networking.app/Contents/MacOS/Bob Networking"),
+            ),
+            process(
+                "Bob Graphics and Media",
+                503,
+                ActivationPolicy::Accessory,
+                Some("/Applications/Bob.app"),
+                Some("/Applications/Bob.app/Contents/Frameworks/Bob Graphics and Media.app/Contents/MacOS/Bob Graphics and Media"),
+            ),
+        ]);
+
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].display_name, "Bob");
+        assert_eq!(groups[0].processes.len(), 3);
+        assert_eq!(primary_process(&groups[0]).map(|process| process.pid), Some(501));
     }
 
     #[test]
