@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
+use vito_bin::is_zh::has_chinese;
 
-const SYSTEM_PROMPT: &str = r#"你是一位母语级英语教练，服务对象是一位中文背景、英文表达常写成 Chinglish 的程序员：直译、被动、啰嗦、用词生硬、搭配怪异。
+const REVIEW_PROMPT: &str = r#"你是一位母语级英语教练，服务对象是一位中文背景、英文表达常写成 Chinglish 的程序员：直译、被动、啰嗦、用词生硬、搭配怪异。
 
 用户会粘贴一段英文（可能来自剪贴板的图片），请你审阅并严格按下面的格式输出，不要加任何额外的前言或结尾：
 
@@ -31,6 +32,28 @@ const SYSTEM_PROMPT: &str = r#"你是一位母语级英语教练，服务对象�
 
 如果输入是图片，先默默识别图中的英文，再按上面格式评改，不要提及"图片"或 OCR 过程。"#;
 
+const TRANSLATE_PROMPT: &str = r#"你是一位母语级英语教练，服务对象是一位想把中文表达练成地道英语的中文背景程序员。
+
+用户会粘贴一段中文（可能来自剪贴板的图片），请你翻译成自然口语化的英语，并挑出最值得学的表达。严格按下面的格式输出，不要加任何额外的前言或结尾，必须保留这两个标题行：`## Translation` 和 `## 学习点`。
+
+## Translation
+<整段用自然、地道、口语化的日常英语翻译一次，保持原意和语气。只输出英文本身，不要加引号、前缀、解释，也不要拆成多段。>
+
+## 学习点
+- **中文**: "<原文中的关键片段>"
+  **英文**: "<对应的地道英语写法>"
+  **说明**: <用中文 1-2 句解释为什么这样说更地道、常见搭配或使用场景，避免逐字直译的陷阱>
+
+列出 1-6 条：短输入 1 条即可，常规输入优先 3-6 条。学习点必须基于原文真实出现的表达，不要为了凑数编造语法点；短句可以只讲语气、场景或更自然的说法。
+
+优先挑出：
+- 中文里特有、容易直译成 Chinglish 的说法
+- 地道的动词/介词搭配、惯用表达
+- 比字面翻译更自然的口语句式
+- 中文一个词、英文需要换说法的场景
+
+如果输入是图片，先默默识别图中的中文，再按上面格式翻译，不要提及"图片"或 OCR 过程。"#;
+
 const DEFAULT_MODEL: &str = "kimi-k2.6";
 
 enum Payload {
@@ -38,10 +61,50 @@ enum Payload {
     Image(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Review,
+    Translate,
+}
+
+impl Mode {
+    fn system_prompt(self) -> &'static str {
+        match self {
+            Mode::Review => REVIEW_PROMPT,
+            Mode::Translate => TRANSLATE_PROMPT,
+        }
+    }
+
+    fn image_user_text(self) -> &'static str {
+        match self {
+            Mode::Review => "请审阅这张图片里的英文写作。",
+            Mode::Translate => "请把这张图片里的中文翻译成地道英语，并挑出值得学的表达。",
+        }
+    }
+
+    fn primary_section(self) -> &'static str {
+        match self {
+            Mode::Review => "## Rewrite",
+            Mode::Translate => "## Translation",
+        }
+    }
+
+    fn copied_notice(self) -> &'static str {
+        match self {
+            Mode::Review => "I've got the revised text",
+            Mode::Translate => "Translation copied",
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let mut raw_args: Vec<String> = std::env::args().skip(1).collect();
     let skip_log = extract_flag(&mut raw_args, "--no-log")
         || std::env::var("FLUENT_EN_NO_LOG").is_ok_and(|v| !v.is_empty() && v != "0");
+    let force_translate =
+        extract_flag(&mut raw_args, "--zh") || extract_flag(&mut raw_args, "--translate");
+    let force_review =
+        extract_flag(&mut raw_args, "--en") || extract_flag(&mut raw_args, "--review");
     let arg_text: Vec<String> = raw_args;
 
     let stdin_text = if io::stdin().is_terminal() {
@@ -72,6 +135,8 @@ fn main() -> ExitCode {
         }
     };
 
+    let mode = pick_mode(&payload, force_translate, force_review);
+
     let api_key = match std::env::var("MOONSHOT_API_KEY") {
         Ok(k) if !k.is_empty() => k,
         _ => {
@@ -87,9 +152,9 @@ fn main() -> ExitCode {
         .unwrap_or_else(|| DEFAULT_MODEL.to_owned());
 
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let body = build_request(&model, &payload);
+    let body = build_request(&model, &payload, mode);
 
-    let spinner = Spinner::start_if_tty();
+    let spinner = Spinner::start_if_tty(mode);
     let result = call_moonshot(&url, &api_key, &body);
     spinner.stop();
 
@@ -99,23 +164,31 @@ fn main() -> ExitCode {
             let document = compose_document(&payload, response);
 
             if !skip_log {
-                if let Err(e) = append_log(&payload, response) {
+                if let Err(e) = append_log(&payload, response, mode) {
                     eprintln!("warn: failed to write log: {e}");
                 }
             }
 
             render_output(&document);
 
-            match extract_rewrite(response) {
-                Some(rewrite) if !rewrite.is_empty() => {
-                    if let Err(e) = copy_to_pasteboard(&rewrite) {
+            match extract_primary(response, mode) {
+                Some(primary) if !primary.is_empty() => {
+                    if let Err(e) = copy_to_pasteboard(&primary) {
                         eprintln!("warn: pbcopy failed: {e}");
                     }
-                    notify("fluent_en", "I've got the revised text");
+                    notify("fluent_en", mode.copied_notice());
                 }
-                _ => {
-                    notify("fluent_en", "Looks natural — no changes");
-                }
+                _ => match mode {
+                    Mode::Review => {
+                        notify("fluent_en", "Looks natural — no changes");
+                    }
+                    Mode::Translate => {
+                        eprintln!(
+                            "warn: model output missing `## Translation` block — nothing copied"
+                        );
+                        notify("fluent_en", "Translation block missing — see terminal");
+                    }
+                },
             }
 
             ExitCode::SUCCESS
@@ -127,12 +200,26 @@ fn main() -> ExitCode {
     }
 }
 
-fn extract_rewrite(response: &str) -> Option<String> {
+fn pick_mode(payload: &Payload, force_translate: bool, force_review: bool) -> Mode {
+    if force_translate {
+        return Mode::Translate;
+    }
+    if force_review {
+        return Mode::Review;
+    }
+    match payload {
+        Payload::Text(t) if has_chinese(t) => Mode::Translate,
+        _ => Mode::Review,
+    }
+}
+
+fn extract_primary(response: &str, mode: Mode) -> Option<String> {
+    let header = mode.primary_section();
     let mut in_section = false;
     let mut lines: Vec<&str> = Vec::new();
     for line in response.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("## Rewrite") {
+        if trimmed.starts_with(header) {
             in_section = true;
             continue;
         }
@@ -226,17 +313,21 @@ struct Spinner {
 }
 
 impl Spinner {
-    fn start_if_tty() -> Self {
+    fn start_if_tty(mode: Mode) -> Self {
         if !io::stderr().is_terminal() {
             return Self { stop: None, handle: None };
         }
+        let label = match mode {
+            Mode::Review => "reviewing",
+            Mode::Translate => "translating",
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = stop.clone();
         let handle = thread::spawn(move || {
             let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
             let mut i = 0usize;
             while !stop_clone.load(Ordering::Relaxed) {
-                eprint!("\r{} reviewing... ", frames[i % frames.len()]);
+                eprint!("\r{} {}... ", frames[i % frames.len()], label);
                 let _ = io::stderr().flush();
                 i += 1;
                 thread::sleep(Duration::from_millis(80));
@@ -257,7 +348,7 @@ impl Spinner {
     }
 }
 
-fn append_log(payload: &Payload, response: &str) -> Result<(), String> {
+fn append_log(payload: &Payload, response: &str, mode: Mode) -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|_| "HOME not set".to_owned())?;
     let path = std::env::var("FLUENT_EN_LOG")
         .ok()
@@ -279,8 +370,13 @@ fn append_log(payload: &Payload, response: &str) -> Result<(), String> {
         Payload::Image(_) => "[image from clipboard]".to_owned(),
     };
 
+    let mode_tag = match mode {
+        Mode::Review => "review",
+        Mode::Translate => "translate",
+    };
+
     let entry = format!(
-        "=== {timestamp} ===\n[input]\n{input_block}\n\n[output]\n{response}\n\n"
+        "=== {timestamp} ({mode_tag}) ===\n[input]\n{input_block}\n\n[output]\n{response}\n\n"
     );
 
     let mut file = OpenOptions::new()
@@ -292,11 +388,11 @@ fn append_log(payload: &Payload, response: &str) -> Result<(), String> {
         .map_err(|e| format!("write {path}: {e}"))
 }
 
-fn build_request(model: &str, payload: &Payload) -> String {
+fn build_request(model: &str, payload: &Payload, mode: Mode) -> String {
     let user_content = match payload {
         Payload::Text(t) => Value::String(t.clone()),
         Payload::Image(b64) => json!([
-            {"type": "text", "text": "请审阅这张图片里的英文写作。"},
+            {"type": "text", "text": mode.image_user_text()},
             {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{}", b64)}}
         ]),
     };
@@ -304,7 +400,7 @@ fn build_request(model: &str, payload: &Payload) -> String {
     json!({
         "model": model,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": mode.system_prompt()},
             {"role": "user", "content": user_content}
         ]
     })
