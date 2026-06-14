@@ -8,10 +8,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 use vito_bin::is_zh::has_chinese;
+use vito_bin::llm;
 
-const REVIEW_PROMPT: &str = r#"你是一位母语级英语教练，服务对象是一位中文背景、英文表达常写成 Chinglish 的程序员：直译、被动、啰嗦、用词生硬、搭配怪异。
+const REVIEW_PROMPT: &str = r#"你是一位母语级英语教练，服务对象是一位中文背景的程序员。他粘贴的英文有两种来源：一种是他自己写的、常带 Chinglish（直译、被动、啰嗦、搭配怪异）；另一种是他从书里、文章里、母语者那里抄来的地道英语，想从中学到表达。
 
-用户会粘贴一段英文（可能来自剪贴板的图片），请你审阅并严格按下面的格式输出，不要加任何额外的前言或结尾：
+请先判断输入属于哪一类，再严格按对应格式输出，不要加任何前言或结尾。
+
+【情况 A：明显的 Chinglish / 中式直译 / 啰嗦生硬 / 搭配错误，需要改写】
+按这个格式：
 
 ## Rewrite
 <整段用自然、地道、口语化的日常英语重写一次，保持原意和语气。只输出改写后的英文本身，不要加引号、前缀、解释，也不要拆成多段。>
@@ -28,9 +32,25 @@ const REVIEW_PROMPT: &str = r#"你是一位母语级英语教练，服务对象�
 - 抽象含糊的说法，可以更具体
 - 错误的介词/动宾搭配
 
-如果整段英文已经基本自然，没有明显问题，只输出一行：`Looks natural.` 然后停止。
+【情况 B：原文本身就是地道的母语英语，但里面有值得学的表达（搭配/习语/句式/语气）】
+不要改写，只挑学习点。按这个格式（必须保留 `## 学习点` 这个标题）：
 
-如果输入是图片，先默默识别图中的英文，再按上面格式评改，不要提及"图片"或 OCR 过程。"#;
+## 学习点
+- **原文**: "<原文中值得学的片段>"
+  **要点**: <用中文 1-2 句解释为什么地道、什么场景用、可以怎么迁移到自己的表达里；必要时补一个常见近义说法或对照的中式直译>
+
+挑出 1-6 条最有学习价值的。可以涉及：
+- 母语者常用的固定搭配 / 习语 / phrasal verb
+- 中文背景容易用得不自然的动词、副词、连接词、介词
+- 句式节奏、语气强弱、正式 / 口语层次
+- 容易误用或混淆的近义表达
+
+【情况 C：输入已经自然，但没有什么特别值得专门学的点】
+只输出一行：`Looks natural.` 然后停止。
+
+判断原则：宁可走 B 也不要硬挑 A。只有当原文确实有 Chinglish 或明显问题时才走 A；如果原文流畅、读起来像母语者写的，就走 B 或 C。
+
+如果输入是图片，先默默识别图中的英文，再按上面格式输出，不要提及"图片"或 OCR 过程。"#;
 
 const TRANSLATE_PROMPT: &str = r#"你是一位母语级英语教练，服务对象是一位想把中文表达练成地道英语的中文背景程序员。
 
@@ -53,8 +73,6 @@ const TRANSLATE_PROMPT: &str = r#"你是一位母语级英语教练，服务对�
 - 中文一个词、英文需要换说法的场景
 
 如果输入是图片，先默默识别图中的中文，再按上面格式翻译，不要提及"图片"或 OCR 过程。"#;
-
-const DEFAULT_MODEL: &str = "kimi-k2.6";
 
 enum Payload {
     Text(String),
@@ -137,25 +155,24 @@ fn main() -> ExitCode {
 
     let mode = pick_mode(&payload, force_translate, force_review);
 
-    let api_key = match std::env::var("MOONSHOT_API_KEY") {
-        Ok(k) if !k.is_empty() => k,
-        _ => {
-            eprintln!("Error: MOONSHOT_API_KEY is not set");
+    let deepseek_config = match llm::provider_config("deepseek") {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
             return ExitCode::from(1);
         }
     };
-    let base_url = std::env::var("MOONSHOT_BASE_URL")
-        .unwrap_or_else(|_| "https://api.moonshot.cn/v1".to_owned());
-    let model = std::env::var("MOONSHOT_MODEL_ID")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_MODEL.to_owned());
-
-    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let body = build_request(&model, &payload, mode);
 
     let spinner = Spinner::start_if_tty(mode);
-    let result = call_moonshot(&url, &api_key, &body);
+    let result = match &payload {
+        Payload::Text(text) => {
+            llm::invoke_provider("deepseek", text, mode.system_prompt())
+        }
+        Payload::Image(_) => {
+            let body = build_request(&deepseek_config.model, &payload, mode);
+            call_api(&deepseek_config.url, &deepseek_config.api_key, &body)
+        }
+    };
     spinner.stop();
 
     match result {
@@ -180,7 +197,11 @@ fn main() -> ExitCode {
                 }
                 _ => match mode {
                     Mode::Review => {
-                        notify("fluent_en", "Looks natural — no changes");
+                        if response.contains("## 学习点") {
+                            notify("fluent_en", "Native English — notes ready");
+                        } else {
+                            notify("fluent_en", "Looks natural — no changes");
+                        }
                     }
                     Mode::Translate => {
                         eprintln!(
@@ -407,8 +428,9 @@ fn build_request(model: &str, payload: &Payload, mode: Mode) -> String {
     .to_string()
 }
 
-fn call_moonshot(url: &str, api_key: &str, body: &str) -> Result<String, String> {
-    let output = Command::new("curl")
+fn call_api(url: &str, api_key: &str, body: &str) -> Result<String, String> {
+    use std::io::Write;
+    let mut child = Command::new("curl")
         .arg("-sS")
         .arg("-X").arg("POST")
         .arg(url)
@@ -419,13 +441,22 @@ fn call_moonshot(url: &str, api_key: &str, body: &str) -> Result<String, String>
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Error: failed to spawn curl: {e}"))?
-        .wait_with_output_from_stdin(body)?;
+        .map_err(|e| format!("Error: failed to spawn curl: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(body.as_bytes())
+            .map_err(|e| format!("Error: failed to write to curl stdin: {e}"))?;
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("Error: curl failed: {e}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         return Err(if stderr.is_empty() {
-            "Error: moonshot request failed".to_owned()
+            "Error: API request failed".to_owned()
         } else {
             stderr
         });
@@ -442,22 +473,6 @@ fn call_moonshot(url: &str, api_key: &str, body: &str) -> Result<String, String>
         .and_then(|c| c.as_str())
         .map(str::to_owned)
         .ok_or_else(|| format!("Error: unexpected response: {resp}"))
-}
-
-trait WaitWithStdin {
-    fn wait_with_output_from_stdin(self, input: &str) -> Result<std::process::Output, String>;
-}
-
-impl WaitWithStdin for std::process::Child {
-    fn wait_with_output_from_stdin(mut self, input: &str) -> Result<std::process::Output, String> {
-        if let Some(mut stdin) = self.stdin.take() {
-            stdin
-                .write_all(input.as_bytes())
-                .map_err(|e| format!("Error: failed to write to curl stdin: {e}"))?;
-        }
-        self.wait_with_output()
-            .map_err(|e| format!("Error: curl failed: {e}"))
-    }
 }
 
 fn read_clipboard() -> Result<Option<Payload>, String> {

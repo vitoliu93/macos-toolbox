@@ -7,16 +7,16 @@ pub struct PromptInput {
     pub system_prompt: String,
 }
 
-struct ProviderConfig {
-    api_key: String,
-    model: String,
-    url: String,
-    extra: Value,
+pub struct ProviderConfig {
+    pub api_key: String,
+    pub model: String,
+    pub url: String,
+    pub extra: Value,
 }
 
 pub fn normalize_provider(provider: &str) -> Result<&str, String> {
     match provider {
-        "kimi" | "cerebras" | "gemini" | "openrouter" | "llm" => Ok(provider),
+        "kimi" | "cerebras" | "gemini" | "openrouter" | "llm" | "deepseek" => Ok(provider),
         _ => Err(format!("Unknown provider: {provider}")),
     }
 }
@@ -86,7 +86,7 @@ fn call_provider(config: ProviderConfig, user_prompt: &str, system_prompt: &str)
     extract_content(&body)
 }
 
-fn provider_config(provider: &str) -> Result<ProviderConfig, String> {
+pub fn provider_config(provider: &str) -> Result<ProviderConfig, String> {
     match provider {
         "kimi" => Ok(ProviderConfig {
             api_key: std::env::var("MOONSHOT_API_KEY").unwrap_or_default(),
@@ -126,6 +126,17 @@ fn provider_config(provider: &str) -> Result<ProviderConfig, String> {
                 "{}/chat/completions",
                 std::env::var("OPENROUTER_BASE_URL")
                     .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_owned())
+            ),
+            extra: json!({}),
+        }),
+        "deepseek" => Ok(ProviderConfig {
+            api_key: std::env::var("DEEPSEEK_API_KEY").unwrap_or_default(),
+            model: std::env::var("DEEPSEEK_MODEL_ID")
+                .unwrap_or_else(|_| "deepseek-v4-flash".to_owned()),
+            url: format!(
+                "{}/chat/completions",
+                std::env::var("DEEPSEEK_BASE_URL")
+                    .unwrap_or_else(|_| "https://api.deepseek.com/v1".to_owned())
             ),
             extra: json!({}),
         }),
