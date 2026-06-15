@@ -1,15 +1,19 @@
-use std::process::ExitCode;
+fn main() -> std::process::ExitCode {
+    vito_bin::logging::run("list_wifi", execute)
+}
 
-fn main() -> ExitCode {
+fn execute() -> i32 {
     let benchmark = matches!(std::env::args().nth(1).as_deref(), Some("--benchmark"));
+    vito_bin::logging::info("wifi.run", &format!("benchmark={benchmark}"));
 
     let result = run(benchmark);
     if let Err(message) = result {
+        vito_bin::logging::error("wifi.run", "failed; see stderr");
         eprintln!("{message}");
-        return ExitCode::from(1);
+        return 1;
     }
 
-    ExitCode::SUCCESS
+    0
 }
 
 fn run(benchmark: bool) -> Result<(), String> {
@@ -19,6 +23,7 @@ fn run(benchmark: bool) -> Result<(), String> {
     let known = vito_bin::wifi::available_known_networks(&preferred, &available)?;
 
     if !benchmark {
+        vito_bin::logging::info("wifi.list", &format!("success count={}", known.len()));
         for network in known {
             println!("{}", network.ssid);
         }

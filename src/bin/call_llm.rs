@@ -1,14 +1,16 @@
-use std::process::ExitCode;
-
 const DEFAULT_SYSTEM_PROMPT: &str = "You are a helpful AI assistant. Provide clear, concise responses.";
 const DEFAULT_PROVIDER: &str = "gemini";
 
-fn main() -> ExitCode {
+fn main() -> std::process::ExitCode {
+    vito_bin::logging::run("call_llm", execute)
+}
+
+fn execute() -> i32 {
     let cli = match parse_cli() {
         Ok(cli) => cli,
         Err(message) => {
             eprintln!("{message}");
-            return ExitCode::from(2);
+            return 2;
         }
     };
 
@@ -16,7 +18,7 @@ fn main() -> ExitCode {
         Ok(provider) => provider,
         Err(message) => {
             eprintln!("{message}");
-            return ExitCode::from(1);
+            return 1;
         }
     };
 
@@ -30,18 +32,31 @@ fn main() -> ExitCode {
         Ok(input) => input,
         Err(message) => {
             eprintln!("{message}");
-            return ExitCode::from(2);
+            return 2;
         }
     };
 
+    vito_bin::logging::info(
+        "llm.request",
+        &format!(
+            "provider={provider} prompt_bytes={} system_bytes={}",
+            input.user_prompt.len(),
+            input.system_prompt.len()
+        ),
+    );
     match vito_bin::llm::invoke_provider(provider, &input.user_prompt, &input.system_prompt) {
         Ok(response) => {
+            vito_bin::logging::info(
+                "llm.response",
+                &format!("success bytes={}", response.len()),
+            );
             print!("{response}");
-            ExitCode::SUCCESS
+            0
         }
         Err(message) => {
+            vito_bin::logging::error("llm.response", "failed; see stderr");
             eprintln!("{message}");
-            ExitCode::from(1)
+            1
         }
     }
 }

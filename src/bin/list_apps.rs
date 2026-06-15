@@ -1,29 +1,33 @@
-use std::process::ExitCode;
+fn main() -> std::process::ExitCode {
+    vito_bin::logging::run("list_apps", execute)
+}
 
-fn main() -> ExitCode {
+fn execute() -> i32 {
     let cli = match parse_cli() {
         Ok(cli) => cli,
         Err(message) => {
             eprintln!("{message}");
-            return ExitCode::from(2);
+            return 2;
         }
     };
 
     if cli.has_positional {
         eprintln!("Error: list_apps does not accept positional arguments");
-        return ExitCode::from(2);
+        return 2;
     }
 
     match vito_bin::apps::list_apps() {
         Ok(apps) => {
+            vito_bin::logging::info("apps.list", &format!("success count={}", apps.len()));
             for app in apps {
                 println!("{}", app.name);
             }
-            ExitCode::SUCCESS
+            0
         }
         Err(message) => {
+            vito_bin::logging::error("apps.list", &message);
             eprintln!("{message}");
-            ExitCode::from(1)
+            1
         }
     }
 }

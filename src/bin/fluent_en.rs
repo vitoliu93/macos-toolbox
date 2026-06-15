@@ -2,13 +2,14 @@ use serde_json::{Value, json};
 use std::fs::OpenOptions;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::Path;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 use vito_bin::is_zh::has_chinese;
 use vito_bin::llm;
+use vito_bin::logging;
 
 const REVIEW_PROMPT: &str = r#"你是一位母语级英语教练，服务对象是一位中文背景的程序员。他粘贴的英文有两种来源：一种是他自己写的、常带 Chinglish（直译、被动、啰嗦、搭配怪异）；另一种是他从书里、文章里、母语者那里抄来的地道英语，想从中学到表达。
 
@@ -115,7 +116,11 @@ impl Mode {
     }
 }
 
-fn main() -> ExitCode {
+fn main() -> std::process::ExitCode {
+    logging::run("fluent_en", execute)
+}
+
+fn execute() -> i32 {
     let mut raw_args: Vec<String> = std::env::args().skip(1).collect();
     let skip_log = extract_flag(&mut raw_args, "--no-log")
         || std::env::var("FLUENT_EN_NO_LOG").is_ok_and(|v| !v.is_empty() && v != "0");
@@ -143,26 +148,42 @@ fn main() -> ExitCode {
         match read_clipboard() {
             Ok(Some(p)) => p,
             Ok(None) => {
+                logging::error("input.read", "clipboard had no supported content");
                 eprintln!("剪贴板里没有文字或图片，无法审阅。");
-                return ExitCode::from(1);
+                return 1;
             }
             Err(e) => {
+                logging::error("input.read", &e);
                 eprintln!("{e}");
-                return ExitCode::from(1);
+                return 1;
             }
         }
     };
 
     let mode = pick_mode(&payload, force_translate, force_review);
+    let payload_kind = match &payload {
+        Payload::Text(text) => format!("text bytes={}", text.len()),
+        Payload::Image(image) => format!("image base64_bytes={}", image.len()),
+    };
+    let mode_name = match mode {
+        Mode::Review => "review",
+        Mode::Translate => "translate",
+    };
+    logging::info(
+        "input.read",
+        &format!("success kind={payload_kind} mode={mode_name}"),
+    );
 
     let deepseek_config = match llm::provider_config("deepseek") {
         Ok(c) => c,
         Err(e) => {
+            logging::error("llm.config", &e);
             eprintln!("{e}");
-            return ExitCode::from(1);
+            return 1;
         }
     };
 
+    let request = logging::operation("llm.request", format!("provider=deepseek mode={mode_name}"));
     let spinner = Spinner::start_if_tty(mode);
     let result = match &payload {
         Payload::Text(text) => {
@@ -177,21 +198,32 @@ fn main() -> ExitCode {
 
     match result {
         Ok(text) => {
+            request.success(format!("response_bytes={}", text.len()));
             let response = text.trim_end();
             let document = compose_document(&payload, response);
 
             if !skip_log {
                 if let Err(e) = append_log(&payload, response, mode) {
+                    logging::warn("history.write", &e);
                     eprintln!("warn: failed to write log: {e}");
+                } else {
+                    logging::info("history.write", "success");
                 }
             }
 
+            logging::info("output.render", &format!("bytes={}", document.len()));
             render_output(&document);
 
             match extract_primary(response, mode) {
                 Some(primary) if !primary.is_empty() => {
                     if let Err(e) = copy_to_pasteboard(&primary) {
+                        logging::warn("clipboard.write", &e);
                         eprintln!("warn: pbcopy failed: {e}");
+                    } else {
+                        logging::info(
+                            "clipboard.write",
+                            &format!("success bytes={}", primary.len()),
+                        );
                     }
                     notify("fluent_en", mode.copied_notice());
                 }
@@ -212,11 +244,12 @@ fn main() -> ExitCode {
                 },
             }
 
-            ExitCode::SUCCESS
+            0
         }
         Err(e) => {
+            request.failure("request_failed; see stderr");
             eprintln!("{e}");
-            ExitCode::from(1)
+            1
         }
     }
 }

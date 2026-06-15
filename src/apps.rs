@@ -6,6 +6,7 @@ use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::time::{SystemTime, UNIX_EPOCH};
+use crate::logging;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunningApp {
@@ -66,6 +67,7 @@ const PRESERVED_APP_NAMES: &[&str] = &[
 ];
 
 pub fn list_apps() -> Result<Vec<RunningApp>, String> {
+    logging::info("apps.scan", "start");
     let processes = running_processes()?;
     let mut names = HashSet::new();
     let mut apps = Vec::new();
@@ -78,6 +80,7 @@ pub fn list_apps() -> Result<Vec<RunningApp>, String> {
         }
     }
 
+    logging::info("apps.scan", &format!("success count={}", apps.len()));
     Ok(apps)
 }
 
@@ -108,6 +111,7 @@ pub fn read_targets(args: &[String]) -> Result<Vec<String>, String> {
 }
 
 pub fn quit_apps(targets: &[String]) -> Result<(), String> {
+    logging::info("apps.quit.resolve", &format!("target_count={}", targets.len()));
     let groups = available_groups(running_processes()?);
     let by_name = groups
         .into_iter()
@@ -321,9 +325,16 @@ fn push_target(targets: &mut Vec<String>, seen: &mut HashSet<String>, raw: &str)
 }
 
 fn swift_output(command: &str, args: &[String]) -> Result<String, String> {
+    let operation = logging::operation(
+        "external.swift",
+        format!("command={command} arg_count={}", args.len()),
+    );
     let swift_path = temp_swift_path();
-    fs::write(&swift_path, swift_source())
-        .map_err(|err| format!("Error: failed to write app script: {err}"))?;
+    if let Err(err) = fs::write(&swift_path, swift_source()) {
+        let message = format!("Error: failed to write app script: {err}");
+        operation.failure(&message);
+        return Err(message);
+    }
 
     let mut swift = Command::new("swift");
     swift.arg(&swift_path).arg(command);
@@ -331,27 +342,52 @@ fn swift_output(command: &str, args: &[String]) -> Result<String, String> {
         swift.arg(arg);
     }
 
-    let output = swift
-        .output()
-        .map_err(|err| format!("Error: failed to run swift: {err}"))?;
+    let output = match swift.output() {
+        Ok(output) => output,
+        Err(err) => {
+            let message = format!("Error: failed to run swift: {err}");
+            operation.failure(&message);
+            return Err(message);
+        }
+    };
 
     let _ = fs::remove_file(&swift_path);
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         if !stderr.is_empty() {
+            operation.failure(format!(
+                "status={} {stderr}",
+                output.status.code().unwrap_or(-1)
+            ));
             return Err(stderr);
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         if !stdout.is_empty() {
+            operation.failure(format!(
+                "status={} {stdout}",
+                output.status.code().unwrap_or(-1)
+            ));
             return Err(stdout);
         }
 
-        return Err("Error: app command failed".to_owned());
+        let message = "Error: app command failed".to_owned();
+        operation.failure(format!(
+            "status={} {message}",
+            output.status.code().unwrap_or(-1)
+        ));
+        return Err(message);
     }
 
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    operation.success(format!(
+        "status={} stdout_bytes={} stderr_bytes={}",
+        output.status.code().unwrap_or(-1),
+        stdout.len(),
+        output.stderr.len()
+    ));
+    Ok(stdout)
 }
 
 fn parse_running_processes(output: &str) -> Result<Vec<RunningProcess>, String> {

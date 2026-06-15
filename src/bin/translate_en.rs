@@ -1,8 +1,10 @@
-use std::process::ExitCode;
-
 const SYSTEM_PROMPT: &str = "You are an expert Chinese-to-English translator. Restate the user's Chinese text in natural, idiomatic English that conveys the same intent. Provide only the translation without additional commentary.";
 
-fn main() -> ExitCode {
+fn main() -> std::process::ExitCode {
+    vito_bin::logging::run("translate_en", execute)
+}
+
+fn execute() -> i32 {
     let input = match vito_bin::llm::read_prompt_input(
         std::env::args().nth(1).as_deref(),
         None,
@@ -13,18 +15,27 @@ fn main() -> ExitCode {
         Ok(input) => input,
         Err(message) => {
             eprintln!("{message}");
-            return ExitCode::from(1);
+            return 1;
         }
     };
 
+    vito_bin::logging::info(
+        "translate.request",
+        &format!("input_bytes={}", input.user_prompt.len()),
+    );
     match vito_bin::llm::invoke_provider("kimi", &input.user_prompt, SYSTEM_PROMPT) {
         Ok(response) => {
+            vito_bin::logging::info(
+                "translate.response",
+                &format!("success bytes={}", response.len()),
+            );
             print!("{response}");
-            ExitCode::SUCCESS
+            0
         }
         Err(message) => {
+            vito_bin::logging::error("translate.response", "failed; see stderr");
             eprintln!("{message}");
-            ExitCode::from(1)
+            1
         }
     }
 }

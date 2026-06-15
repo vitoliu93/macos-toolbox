@@ -1,6 +1,5 @@
 use serde_json::Value;
 use std::io::{self, IsTerminal, Read};
-use std::process::ExitCode;
 
 fn read_input(arg: Option<&str>) -> Result<String, String> {
     if let Some(value) = arg {
@@ -18,7 +17,11 @@ fn read_input(arg: Option<&str>) -> Result<String, String> {
     Ok(buffer)
 }
 
-fn main() -> ExitCode {
+fn main() -> std::process::ExitCode {
+    vito_bin::logging::run("jq_viewer", execute)
+}
+
+fn execute() -> i32 {
     let mut input_arg = None;
     let mut args = std::env::args().skip(1);
 
@@ -28,12 +31,12 @@ fn main() -> ExitCode {
                 println!("jq_viewer - Simple JSON formatter");
                 println!("Usage: jq_viewer [JSON_STRING]");
                 println!("Or pipe JSON input: cat file.json | jq_viewer");
-                return ExitCode::SUCCESS;
+                return 0;
             }
             value if value.starts_with('-') => {
                 eprintln!("Error: unknown option: {value}");
                 eprintln!("Use --help for usage information");
-                return ExitCode::from(2);
+                return 2;
             }
             value => {
                 input_arg = Some(value.to_owned());
@@ -46,30 +49,39 @@ fn main() -> ExitCode {
         Ok(input) => input,
         Err(err) => {
             eprintln!("{err}");
-            return ExitCode::from(2);
+            return 2;
         }
     };
 
     if input.trim().is_empty() {
         eprintln!("Error: empty input. Provide valid JSON data.");
-        return ExitCode::from(2);
+        return 2;
     }
 
+    vito_bin::logging::info("json.parse", &format!("start bytes={}", input.len()));
     let json: Value = match serde_json::from_str(&input) {
         Ok(json) => json,
         Err(err) => {
+            vito_bin::logging::error("json.parse", &err.to_string());
             eprintln!("Error: invalid JSON: {err}");
-            return ExitCode::from(1);
+            return 1;
         }
     };
 
     match serde_json::to_string_pretty(&json) {
-        Ok(formatted) => println!("{formatted}"),
+        Ok(formatted) => {
+            vito_bin::logging::info(
+                "json.format",
+                &format!("success bytes={}", formatted.len()),
+            );
+            println!("{formatted}")
+        }
         Err(err) => {
+            vito_bin::logging::error("json.format", &err.to_string());
             eprintln!("Error: failed to format JSON: {err}");
-            return ExitCode::from(1);
+            return 1;
         }
     }
 
-    ExitCode::SUCCESS
+    0
 }

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::process::{self, Command};
 use std::thread;
 use std::time::Duration;
+use crate::logging;
 
 #[derive(Clone, Debug)]
 pub struct NetworkSignal {
@@ -20,6 +21,7 @@ pub struct BenchmarkRow {
 }
 
 pub fn wifi_device() -> Result<String, String> {
+    logging::info("wifi.device", "detect start");
     let output = command_output(
         Command::new("system_profiler").arg("SPAirPortDataType"),
         "ERROR: Wi-Fi device not found",
@@ -36,6 +38,7 @@ pub fn wifi_device() -> Result<String, String> {
 }
 
 pub fn preferred_networks(device: &str) -> Result<Vec<String>, String> {
+    logging::info("wifi.preferred", "read start");
     let output = command_output(
         Command::new("networksetup")
             .arg("-listpreferredwirelessnetworks")
@@ -59,29 +62,44 @@ pub fn preferred_networks(device: &str) -> Result<Vec<String>, String> {
 }
 
 pub fn available_networks() -> Result<Vec<NetworkSignal>, String> {
+    let operation = logging::operation("wifi.scan", "swift scan");
     let swift_path = temp_swift_path();
-    fs::write(&swift_path, swift_source())
-        .map_err(|err| format!("ERROR: Failed to write Wi-Fi scan script - {err}"))?;
+    if let Err(err) = fs::write(&swift_path, swift_source()) {
+        let message = format!("ERROR: Failed to write Wi-Fi scan script - {err}");
+        operation.failure(&message);
+        return Err(message);
+    }
 
-    let output = Command::new("swift")
+    let output = match Command::new("swift")
         .arg(&swift_path)
         .output()
-        .map_err(|err| format!("ERROR: Failed to run Wi-Fi scan - {err}"))?;
+    {
+        Ok(output) => output,
+        Err(err) => {
+            let message = format!("ERROR: Failed to run Wi-Fi scan - {err}");
+            operation.failure(&message);
+            return Err(message);
+        }
+    };
 
     let _ = fs::remove_file(&swift_path);
 
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         if !message.is_empty() {
+            operation.failure(&message);
             return Err(message);
         }
 
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         if !stderr.is_empty() {
+            operation.failure(&stderr);
             return Err(stderr);
         }
 
-        return Err("ERROR: Scan failed".to_owned());
+        let message = "ERROR: Scan failed".to_owned();
+        operation.failure(&message);
+        return Err(message);
     }
 
     let signals = String::from_utf8_lossy(&output.stdout)
@@ -96,9 +114,12 @@ pub fn available_networks() -> Result<Vec<NetworkSignal>, String> {
         .collect::<Vec<_>>();
 
     if signals.is_empty() {
-        return Err("ERROR: No available Wi-Fi networks found".to_owned());
+        let message = "ERROR: No available Wi-Fi networks found".to_owned();
+        operation.failure(&message);
+        return Err(message);
     }
 
+    operation.success(format!("network_count={}", signals.len()));
     Ok(signals)
 }
 
@@ -164,17 +185,28 @@ pub fn benchmark_networks(
 }
 
 fn connect(device: &str, ssid: &str) -> Result<(), String> {
+    let operation = logging::operation("wifi.connect", "networksetup");
     let status = Command::new("networksetup")
         .arg("-setairportnetwork")
         .arg(device)
         .arg(ssid)
-        .status()
-        .map_err(|err| format!("ERROR: Failed to switch Wi-Fi - {err}"))?;
+        .status();
+    let status = match status {
+        Ok(status) => status,
+        Err(err) => {
+            let message = format!("ERROR: Failed to switch Wi-Fi - {err}");
+            operation.failure(&message);
+            return Err(message);
+        }
+    };
 
     if status.success() {
+        operation.success(format!("status={}", status.code().unwrap_or(-1)));
         Ok(())
     } else {
-        Err(format!("ERROR: Failed to switch Wi-Fi - {ssid}"))
+        let message = format!("ERROR: Failed to switch Wi-Fi - {ssid}");
+        operation.failure(format!("status={}", status.code().unwrap_or(-1)));
+        Err(message)
     }
 }
 
@@ -222,22 +254,46 @@ fn download_speed_mbps() -> String {
 }
 
 fn command_output(command: &mut Command, fallback: &str) -> Result<String, String> {
-    let output = command
-        .output()
-        .map_err(|err| format!("{fallback}: {err}"))?;
+    let operation = logging::operation("external.command", fallback);
+    let output = match command.output() {
+        Ok(output) => output,
+        Err(err) => {
+            let message = format!("{fallback}: {err}");
+            operation.failure(&message);
+            return Err(message);
+        }
+    };
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         if !stderr.is_empty() {
+            operation.failure(format!(
+                "status={} {stderr}",
+                output.status.code().unwrap_or(-1)
+            ));
             return Err(stderr);
         }
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         if !stdout.is_empty() {
+            operation.failure(format!(
+                "status={} {stdout}",
+                output.status.code().unwrap_or(-1)
+            ));
             return Err(stdout);
         }
+        operation.failure(format!(
+            "status={} {fallback}",
+            output.status.code().unwrap_or(-1)
+        ));
         return Err(fallback.to_owned());
     }
 
+    operation.success(format!(
+        "status={} stdout_bytes={} stderr_bytes={}",
+        output.status.code().unwrap_or(-1),
+        output.stdout.len(),
+        output.stderr.len()
+    ));
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 

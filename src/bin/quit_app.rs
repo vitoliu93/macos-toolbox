@@ -1,11 +1,13 @@
-use std::process::ExitCode;
+fn main() -> std::process::ExitCode {
+    vito_bin::logging::run("quit_app", execute)
+}
 
-fn main() -> ExitCode {
+fn execute() -> i32 {
     let args = match parse_cli() {
         Ok(args) => args,
         Err(message) => {
             eprintln!("{message}");
-            return ExitCode::from(2);
+            return 2;
         }
     };
 
@@ -13,15 +15,20 @@ fn main() -> ExitCode {
         Ok(targets) => targets,
         Err(message) => {
             eprintln!("{message}");
-            return ExitCode::from(2);
+            return 2;
         }
     };
 
+    vito_bin::logging::info("apps.quit", &format!("start target_count={}", targets.len()));
     match vito_bin::apps::quit_apps(&targets) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            vito_bin::logging::info("apps.quit", "success");
+            0
+        }
         Err(message) => {
+            vito_bin::logging::error("apps.quit", "failed; see stderr");
             eprintln!("{message}");
-            ExitCode::from(1)
+            1
         }
     }
 }

@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use std::io::{self, IsTerminal, Read};
 use std::process::Command;
+use crate::logging;
 
 pub struct PromptInput {
     pub user_prompt: String,
@@ -63,8 +64,12 @@ pub fn invoke_with_model(provider: &str, model: &str, user_prompt: &str, system_
 
 fn call_provider(config: ProviderConfig, user_prompt: &str, system_prompt: &str) -> Result<String, String> {
     let payload = payload_json(&config.model, system_prompt, user_prompt, &config.extra).to_string();
+    let request = logging::operation(
+        "llm.http",
+        format!("model={} request_bytes={}", config.model, payload.len()),
+    );
 
-    let output = Command::new("curl")
+    let output = match Command::new("curl")
         .arg("-sS")
         .arg("-X").arg("POST")
         .arg(&config.url)
@@ -72,18 +77,45 @@ fn call_provider(config: ProviderConfig, user_prompt: &str, system_prompt: &str)
         .arg("-H").arg(format!("Authorization: Bearer {}", config.api_key))
         .arg("-d").arg(payload)
         .output()
-        .map_err(|err| format!("Error: failed to call provider: {err}"))?;
+    {
+        Ok(output) => output,
+        Err(err) => {
+            let message = format!("Error: failed to call provider: {err}");
+            request.failure(&message);
+            return Err(message);
+        }
+    };
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        if !stderr.is_empty() {
-            return Err(stderr);
-        }
-        return Err("Error: provider request failed".to_owned());
+        let message = if !stderr.is_empty() {
+            stderr
+        } else {
+            "Error: provider request failed".to_owned()
+        };
+        request.failure(format!(
+            "status={} {message}",
+            output.status.code().unwrap_or(-1)
+        ));
+        return Err(message);
     }
 
     let body = String::from_utf8_lossy(&output.stdout).to_string();
-    extract_content(&body)
+    match extract_content(&body) {
+        Ok(content) => {
+            request.success(format!(
+                "status={} response_bytes={} content_bytes={}",
+                output.status.code().unwrap_or(-1),
+                body.len(),
+                content.len()
+            ));
+            Ok(content)
+        }
+        Err(message) => {
+            request.failure("response_parse_failed");
+            Err(message)
+        }
+    }
 }
 
 pub fn provider_config(provider: &str) -> Result<ProviderConfig, String> {
