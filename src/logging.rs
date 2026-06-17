@@ -15,6 +15,7 @@ const API_KEY_ENV_VARS: &[&str] = &[
     "MOONSHOT_API_KEY",
     "OPENROUTER_API_KEY",
 ];
+const STDOUT_ENV_VAR: &str = "VITO_LOG_STDOUT";
 
 static LOGGER: OnceLock<Logger> = OnceLock::new();
 
@@ -116,6 +117,7 @@ fn init(command: &str) {
             .as_nanos()
     );
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let stdout_enabled = io::stdout().is_terminal() && env_flag_enabled(STDOUT_ENV_VAR);
     let log_dir = cwd.join("logs");
     let file = std::fs::create_dir_all(&log_dir)
         .and_then(|()| {
@@ -126,15 +128,17 @@ fn init(command: &str) {
         })
         .map(Mutex::new);
 
-    if let Err(err) = &file {
-        eprintln!("warn: failed to initialize command log: {err}");
+    if stdout_enabled {
+        if let Err(err) = &file {
+            eprintln!("warn: failed to initialize command log: {err}");
+        }
     }
 
     let logger = Logger {
         run_id,
         started,
         file: file.ok(),
-        stdout_enabled: io::stdout().is_terminal(),
+        stdout_enabled,
         write_warning_emitted: AtomicBool::new(false),
     };
     let _ = LOGGER.set(logger);
@@ -174,7 +178,9 @@ fn write_line(message: &str) {
     if let Some(file) = &logger.file {
         if let Ok(mut file) = file.lock() {
             if let Err(err) = file.write_all(line.as_bytes()).and_then(|()| file.flush()) {
-                if !logger.write_warning_emitted.swap(true, Ordering::Relaxed) {
+                if logger.stdout_enabled
+                    && !logger.write_warning_emitted.swap(true, Ordering::Relaxed)
+                {
                     eprintln!("warn: failed to write command log: {err}");
                 }
             }
@@ -191,6 +197,13 @@ fn local_timestamp() -> String {
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "unknown".to_owned())
+}
+
+fn env_flag_enabled(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| {
+        let value = value.trim();
+        !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+    })
 }
 
 fn sanitize(value: &str) -> String {
@@ -234,7 +247,7 @@ fn redact_bearer_tokens(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_DETAIL_CHARS, redact_bearer_tokens, sanitize};
+    use super::{redact_bearer_tokens, sanitize, MAX_DETAIL_CHARS};
 
     #[test]
     fn redacts_bearer_tokens() {
