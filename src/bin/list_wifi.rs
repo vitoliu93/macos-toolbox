@@ -3,7 +3,7 @@ fn main() -> std::process::ExitCode {
 }
 
 fn execute() -> i32 {
-    let benchmark = matches!(std::env::args().nth(1).as_deref(), Some("--benchmark"));
+    let benchmark = matches!(vito_bin::logging::args().next().as_deref(), Some("--benchmark"));
     vito_bin::logging::info("wifi.run", &format!("benchmark={benchmark}"));
 
     let result = run(benchmark);

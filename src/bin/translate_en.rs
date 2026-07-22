@@ -6,7 +6,7 @@ fn main() -> std::process::ExitCode {
 
 fn execute() -> i32 {
     let input = match vito_bin::llm::read_prompt_input(
-        std::env::args().nth(1).as_deref(),
+        vito_bin::logging::args().next().as_deref(),
         None,
         "Error: no input. Provide an argument or pipe data.",
         "Error: input text is empty",

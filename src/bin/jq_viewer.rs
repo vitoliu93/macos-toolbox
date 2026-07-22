@@ -23,7 +23,7 @@ fn main() -> std::process::ExitCode {
 
 fn execute() -> i32 {
     let mut input_arg = None;
-    let mut args = std::env::args().skip(1);
+    let mut args = vito_bin::logging::args();
 
     while let Some(arg) = args.next() {
         match arg.as_str() {

@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,8 +14,10 @@ const API_KEY_ENV_VARS: &[&str] = &[
     "JINA_API_KEY",
     "MOONSHOT_API_KEY",
     "OPENROUTER_API_KEY",
+    "X_API_KEY",
 ];
 const STDOUT_ENV_VAR: &str = "VITO_LOG_STDOUT";
+const LOG_FLAGS: &[&str] = &["--verbose", "--log"];
 
 static LOGGER: OnceLock<Logger> = OnceLock::new();
 
@@ -23,7 +25,6 @@ struct Logger {
     run_id: String,
     started: Instant,
     file: Option<Mutex<File>>,
-    stdout_enabled: bool,
     write_warning_emitted: AtomicBool,
 }
 
@@ -67,6 +68,16 @@ impl Drop for Operation {
     }
 }
 
+/// CLI args (argv[1..]) with the logging flags stripped, so every command can
+/// accept `--verbose`/`--log` without teaching its own parser about them.
+pub fn args() -> impl Iterator<Item = String> {
+    strip_log_flags(std::env::args().skip(1))
+}
+
+fn strip_log_flags(args: impl Iterator<Item = String>) -> impl Iterator<Item = String> {
+    args.filter(|arg| !LOG_FLAGS.contains(&arg.as_str()))
+}
+
 pub fn run(command: &str, execute: impl FnOnce() -> i32) -> ExitCode {
     init(command);
     let exit_code = execute();
@@ -74,8 +85,8 @@ pub fn run(command: &str, execute: impl FnOnce() -> i32) -> ExitCode {
         .get()
         .map(|logger| logger.started.elapsed().as_millis())
         .unwrap_or(0);
-    if LOGGER.get().is_some_and(|logger| logger.stdout_enabled) {
-        println!();
+    if LOGGER.get().is_some() {
+        eprintln!();
     }
     write_line(&format!("=== exit={exit_code} elapsed_ms={elapsed} ==="));
     ExitCode::from(exit_code.clamp(0, 255) as u8)
@@ -106,6 +117,12 @@ fn init(command: &str) {
     if LOGGER.get().is_some() {
         return;
     }
+    // logging is entirely opt-in: no --verbose/--log means no logs/ dir, no output
+    let requested = std::env::args().any(|arg| LOG_FLAGS.contains(&arg.as_str()))
+        || env_flag_enabled(STDOUT_ENV_VAR);
+    if !requested {
+        return;
+    }
 
     let started = Instant::now();
     let run_id = format!(
@@ -117,7 +134,6 @@ fn init(command: &str) {
             .as_nanos()
     );
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let stdout_enabled = io::stdout().is_terminal() && env_flag_enabled(STDOUT_ENV_VAR);
     let log_dir = cwd.join("logs");
     let file = std::fs::create_dir_all(&log_dir)
         .and_then(|()| {
@@ -128,17 +144,14 @@ fn init(command: &str) {
         })
         .map(Mutex::new);
 
-    if stdout_enabled {
-        if let Err(err) = &file {
-            eprintln!("warn: failed to initialize command log: {err}");
-        }
+    if let Err(err) = &file {
+        eprintln!("warn: failed to initialize command log: {err}");
     }
 
     let logger = Logger {
         run_id,
         started,
         file: file.ok(),
-        stdout_enabled,
         write_warning_emitted: AtomicBool::new(false),
     };
     let _ = LOGGER.set(logger);
@@ -170,17 +183,13 @@ fn write_line(message: &str) {
     };
     let line = format!("[run={}] {message}\n", logger.run_id);
 
-    if logger.stdout_enabled {
-        print!("{line}");
-        let _ = io::stdout().flush();
-    }
+    eprint!("{line}");
+    let _ = io::stderr().flush();
 
     if let Some(file) = &logger.file {
         if let Ok(mut file) = file.lock() {
             if let Err(err) = file.write_all(line.as_bytes()).and_then(|()| file.flush()) {
-                if logger.stdout_enabled
-                    && !logger.write_warning_emitted.swap(true, Ordering::Relaxed)
-                {
+                if !logger.write_warning_emitted.swap(true, Ordering::Relaxed) {
                     eprintln!("warn: failed to write command log: {err}");
                 }
             }
@@ -247,7 +256,18 @@ fn redact_bearer_tokens(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{redact_bearer_tokens, sanitize, MAX_DETAIL_CHARS};
+    use super::{redact_bearer_tokens, sanitize, strip_log_flags, MAX_DETAIL_CHARS};
+
+    #[test]
+    fn strips_log_flags_from_args() {
+        let args = ["--log", "https://example.com", "--raw", "--verbose", "name"]
+            .map(str::to_owned)
+            .into_iter();
+        assert_eq!(
+            strip_log_flags(args).collect::<Vec<_>>(),
+            ["https://example.com", "--raw", "name"]
+        );
+    }
 
     #[test]
     fn redacts_bearer_tokens() {

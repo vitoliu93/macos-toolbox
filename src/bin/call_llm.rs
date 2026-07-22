@@ -70,7 +70,7 @@ struct CliArgs {
 fn parse_cli() -> Result<CliArgs, String> {
     let mut provider = DEFAULT_PROVIDER.to_owned();
     let mut positional = Vec::new();
-    let mut args = std::env::args().skip(1);
+    let mut args = vito_bin::logging::args();
 
     while let Some(arg) = args.next() {
         match arg.as_str() {

@@ -121,7 +121,7 @@ fn main() -> std::process::ExitCode {
 }
 
 fn execute() -> i32 {
-    let mut raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let mut raw_args: Vec<String> = vito_bin::logging::args().collect();
     let skip_log = extract_flag(&mut raw_args, "--no-log")
         || std::env::var("FLUENT_EN_NO_LOG").is_ok_and(|v| !v.is_empty() && v != "0");
     let force_translate =

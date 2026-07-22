@@ -39,7 +39,7 @@ struct CliArgs {
 fn parse_cli() -> Result<CliArgs, String> {
     let mut has_positional = false;
 
-    for arg in std::env::args().skip(1) {
+    for arg in vito_bin::logging::args() {
         if arg.starts_with('-') {
             return Err(format!("Error: unknown option: {arg}"));
         }
