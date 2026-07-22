@@ -59,8 +59,8 @@ sudo rm /usr/local/bin/voice_key /var/log/voice_key.log
 |---|---|---|---|
 | 前进侧键 | button5 | right_command | 按住说话(豆包长按模式) |
 | 后退侧键 | button4 | delete_or_backspace | 删错字 |
-| 滚轮中键 | button3 | return_or_enter | 说完提交 |
-| 拇指托手势键 | button6 | escape | 打断/取消(待实测,见坑 1) |
+| 滚轮中键 | button3 | escape | 打断/取消 |
+| 拇指托手势键 | button6 | return_or_enter | 说完提交(enter 高频,放拇指键;button6 可靠性见坑 1) |
 | 滚轮后方 SmartShift 键 | 未映射 | — | 保留原切换滚动模式功能 |
 
 USB 键盘(vid 1204 pid 16450)在 Karabiner 里 ignore:true——放行以保住系统
@@ -80,3 +80,11 @@ USB 键盘(vid 1204 pid 16450)在 Karabiner 里 ignore:true——放行以保住
 4. **豆包不认 tap**:50ms 一按一松 = 开始+立即结束,面板闪退。用 toggle/hold。
 5. MX Master 3S **没有** HID++ 0x1c00/0x8100,设备侧持久重映射(让鼠标自己发
    键盘报文)在硬件上不存在,别再找这条路。
+6. **Logi Options+ 与 Karabiner 冲突**:Options+ 的 agent 运行期间会把侧键
+   divert 到私有通道,Karabiner 抓着设备也收不到 button4/5/6。停掉 agent
+   (`launchctl bootout gui/501/com.logi.cp-dev-mgr`,注意 launchd label
+   不是 com.logi.optionsplus)+ 鼠标断电重连即恢复。agent 是登录项,
+   下次登录会自启并再次生效。
+7. **karabiner.json 鼠标条目必须显式 `"ignore": false`**:指点设备默认
+   ignore:true,编辑配置时丢掉这个键 = Karabiner 直接放开鼠标,全部映射
+   静默失效(2026-07-20 实测踩中)。

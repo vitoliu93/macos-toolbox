@@ -10,3 +10,5 @@
 - voice_key(虚拟 HID 右⌘ 触发豆包语音)是 root launchd 守护 + socket 客户端的
   双形态命令,背景、更新/卸载流程、Karabiner 鼠标键位表和踩坑记录见
   docs/voice_key.md——动它之前先读。
+- Keyboard Maestro 宏由 agent 脚本化增删改(Engine 空跑验证 → Editor 持久化),
+  SOP、坑清单和现有热键宏见 docs/keyboard_maestro.md——加宏之前先读。
