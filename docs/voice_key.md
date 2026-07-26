@@ -58,9 +58,9 @@ sudo rm /usr/local/bin/voice_key /var/log/voice_key.log
 | 物理键 | Karabiner from | 输出 | 用途 |
 |---|---|---|---|
 | 前进侧键 | button5 | right_command | 按住说话(豆包长按模式) |
-| 后退侧键 | button4 | delete_or_backspace | 删错字 |
+| 后退侧键 | button4 | return_or_enter | 说完提交(enter 最高频,放最好按的侧键) |
 | 滚轮中键 | button3 | escape | 打断/取消 |
-| 拇指托手势键 | button6 | return_or_enter | 说完提交(enter 高频,放拇指键;button6 可靠性见坑 1) |
+| 拇指托手势键 | button6 | delete_or_backspace | 删错字(button6 可靠性见坑 1) |
 | 滚轮后方 SmartShift 键 | 未映射 | — | 保留原切换滚动模式功能 |
 
 USB 键盘(vid 1204 pid 16450)在 Karabiner 里 ignore:true——放行以保住系统

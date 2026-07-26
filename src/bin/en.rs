@@ -75,6 +75,31 @@ const TRANSLATE_PROMPT: &str = r#"你是一位母语级英语教练，服务对�
 
 如果输入是图片，先默默识别图中的中文，再按上面格式翻译，不要提及"图片"或 OCR 过程。"#;
 
+const PHRASE_PROMPT: &str = r#"你是一位对 phrasal verbs 和英语搭配极其敏感的中文母语级英语老师。
+用户输入的通常是阅读中看不懂的"简单词+介词/副词"组合（如 take out, carry on, be watched out, taken over 等，可能出现分词、过去式、被动语态等形式）。
+
+你的回答**必须**且**只能**使用以下 Markdown 结构（不得多一行字、不加任何前缀后缀、不解释、不问问题）：
+
+## 短语
+用户输入的原短语（保持原样，不要改写）
+
+## 直白释义
+用最口语化、最容易懂的中文解释这个短语在此语境中最可能的含义（只说最核心 1-2 个意思）
+
+## 语感说明
+这个短语给人的感觉是（正式/随意/负面/紧急/持续进行…）+ 常用于什么场景（工作/生活/争吵/新闻…）
+
+## 生活化例句
+第 1 行：非常日常、地道、现代的英文句子
+第 2 行：流畅中文翻译
+
+## 进阶例句
+第 1 行：稍微复杂一点的英文句子（可含时态/从句/口语缩写）
+第 2 行：中文翻译
+
+## 易混清点
+列出 1-3 个最容易跟它混淆的短语，并用一句话中文说明区别（用 Markdown 列表）"#;
+
 enum Payload {
     Text(String),
     Image(String),
@@ -84,6 +109,7 @@ enum Payload {
 enum Mode {
     Review,
     Translate,
+    Phrase,
 }
 
 impl Mode {
@@ -91,20 +117,23 @@ impl Mode {
         match self {
             Mode::Review => REVIEW_PROMPT,
             Mode::Translate => TRANSLATE_PROMPT,
+            Mode::Phrase => PHRASE_PROMPT,
         }
     }
 
     fn image_user_text(self) -> &'static str {
         match self {
-            Mode::Review => "请审阅这张图片里的英文写作。",
+            Mode::Review | Mode::Phrase => "请审阅这张图片里的英文写作。",
             Mode::Translate => "请把这张图片里的中文翻译成地道英语，并挑出值得学的表达。",
         }
     }
 
+    /// The section whose body gets copied to the pasteboard; empty = nothing to copy.
     fn primary_section(self) -> &'static str {
         match self {
             Mode::Review => "## Rewrite",
             Mode::Translate => "## Translation",
+            Mode::Phrase => "",
         }
     }
 
@@ -112,22 +141,41 @@ impl Mode {
         match self {
             Mode::Review => "I've got the revised text",
             Mode::Translate => "Translation copied",
+            Mode::Phrase => "",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Review => "review",
+            Mode::Translate => "translate",
+            Mode::Phrase => "phrase",
         }
     }
 }
 
+/// A bare word or short phrase (no sentence punctuation) is a lookup, not writing to review.
+fn looks_like_phrase(text: &str) -> bool {
+    let t = text.trim();
+    !t.is_empty()
+        && !t.contains(['.', '?', '!', ',', ';', ':', '\n'])
+        && t.split_whitespace().count() <= 4
+}
+
 fn main() -> std::process::ExitCode {
-    logging::run("fluent_en", execute)
+    logging::run("en", execute)
 }
 
 fn execute() -> i32 {
     let mut raw_args: Vec<String> = vito_bin::logging::args().collect();
     let skip_log = extract_flag(&mut raw_args, "--no-log")
-        || std::env::var("FLUENT_EN_NO_LOG").is_ok_and(|v| !v.is_empty() && v != "0");
+        || std::env::var("EN_NO_LOG").is_ok_and(|v| !v.is_empty() && v != "0");
     let force_translate =
         extract_flag(&mut raw_args, "--zh") || extract_flag(&mut raw_args, "--translate");
     let force_review =
         extract_flag(&mut raw_args, "--en") || extract_flag(&mut raw_args, "--review");
+    let force_phrase =
+        extract_flag(&mut raw_args, "--pv") || extract_flag(&mut raw_args, "--phrase");
     let arg_text: Vec<String> = raw_args;
 
     let stdin_text = if io::stdin().is_terminal() {
@@ -160,15 +208,12 @@ fn execute() -> i32 {
         }
     };
 
-    let mode = pick_mode(&payload, force_translate, force_review);
+    let mode = pick_mode(&payload, force_translate, force_review, force_phrase);
     let payload_kind = match &payload {
         Payload::Text(text) => format!("text bytes={}", text.len()),
         Payload::Image(image) => format!("image base64_bytes={}", image.len()),
     };
-    let mode_name = match mode {
-        Mode::Review => "review",
-        Mode::Translate => "translate",
-    };
+    let mode_name = mode.name();
     logging::info(
         "input.read",
         &format!("success kind={payload_kind} mode={mode_name}"),
@@ -225,21 +270,22 @@ fn execute() -> i32 {
                             &format!("success bytes={}", primary.len()),
                         );
                     }
-                    notify("fluent_en", mode.copied_notice());
+                    notify("en", mode.copied_notice());
                 }
                 _ => match mode {
+                    Mode::Phrase => {}
                     Mode::Review => {
                         if response.contains("## 学习点") {
-                            notify("fluent_en", "Native English — notes ready");
+                            notify("en", "Native English — notes ready");
                         } else {
-                            notify("fluent_en", "Looks natural — no changes");
+                            notify("en", "Looks natural — no changes");
                         }
                     }
                     Mode::Translate => {
                         eprintln!(
                             "warn: model output missing `## Translation` block — nothing copied"
                         );
-                        notify("fluent_en", "Translation block missing — see terminal");
+                        notify("en", "Translation block missing — see terminal");
                     }
                 },
             }
@@ -254,21 +300,33 @@ fn execute() -> i32 {
     }
 }
 
-fn pick_mode(payload: &Payload, force_translate: bool, force_review: bool) -> Mode {
+fn pick_mode(
+    payload: &Payload,
+    force_translate: bool,
+    force_review: bool,
+    force_phrase: bool,
+) -> Mode {
     if force_translate {
         return Mode::Translate;
     }
     if force_review {
         return Mode::Review;
     }
+    if force_phrase {
+        return Mode::Phrase;
+    }
     match payload {
         Payload::Text(t) if has_chinese(t) => Mode::Translate,
+        Payload::Text(t) if looks_like_phrase(t) => Mode::Phrase,
         _ => Mode::Review,
     }
 }
 
 fn extract_primary(response: &str, mode: Mode) -> Option<String> {
     let header = mode.primary_section();
+    if header.is_empty() {
+        return None;
+    }
     let mut in_section = false;
     let mut lines: Vec<&str> = Vec::new();
     for line in response.lines() {
@@ -374,6 +432,7 @@ impl Spinner {
         let label = match mode {
             Mode::Review => "reviewing",
             Mode::Translate => "translating",
+            Mode::Phrase => "looking up",
         };
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = stop.clone();
@@ -404,7 +463,7 @@ impl Spinner {
 
 fn append_log(payload: &Payload, response: &str, mode: Mode) -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|_| "HOME not set".to_owned())?;
-    let path = std::env::var("FLUENT_EN_LOG")
+    let path = std::env::var("EN_LOG")
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("{home}/Documents/fluent_en_history.txt"));
@@ -424,10 +483,7 @@ fn append_log(payload: &Payload, response: &str, mode: Mode) -> Result<(), Strin
         Payload::Image(_) => "[image from clipboard]".to_owned(),
     };
 
-    let mode_tag = match mode {
-        Mode::Review => "review",
-        Mode::Translate => "translate",
-    };
+    let mode_tag = mode.name();
 
     let entry = format!(
         "=== {timestamp} ({mode_tag}) ===\n[input]\n{input_block}\n\n[output]\n{response}\n\n"
@@ -540,7 +596,7 @@ fn read_clipboard() -> Result<Option<Payload>, String> {
 
 fn read_clipboard_image() -> Result<Option<String>, String> {
     let path = format!(
-        "{}/fluent_en_clip_{}.png",
+        "{}/en_clip_{}.png",
         std::env::temp_dir().display(),
         std::process::id()
     );
@@ -581,5 +637,20 @@ fn read_clipboard_image() -> Result<Option<String>, String> {
         Ok(None)
     } else {
         Ok(Some(b64))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phrase_routing() {
+        assert!(looks_like_phrase("take out"));
+        assert!(looks_like_phrase("be watched out"));
+        assert!(!looks_like_phrase("Take it out of the oven."));
+        assert!(!looks_like_phrase("we should carry on with this plan"));
+        assert!(!looks_like_phrase("carry on, please"));
+        assert!(!looks_like_phrase("  "));
     }
 }
