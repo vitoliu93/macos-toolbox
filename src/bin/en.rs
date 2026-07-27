@@ -100,9 +100,12 @@ const PHRASE_PROMPT: &str = r#"你是一位对 phrasal verbs 和英语搭配极�
 ## 易混清点
 列出 1-3 个最容易跟它混淆的短语，并用一句话中文说明区别（用 Markdown 列表）"#;
 
+const PROVIDER: &str = "gemini";
+
 enum Payload {
     Text(String),
-    Image(String),
+    /// base64 bytes + mime type
+    Image(String, String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -110,14 +113,23 @@ enum Mode {
     Review,
     Translate,
     Phrase,
+    /// Image with no explicit flag: the model reads the text, then picks translate or review.
+    Auto,
 }
 
 impl Mode {
-    fn system_prompt(self) -> &'static str {
+    fn system_prompt(self) -> String {
         match self {
-            Mode::Review => REVIEW_PROMPT,
-            Mode::Translate => TRANSLATE_PROMPT,
-            Mode::Phrase => PHRASE_PROMPT,
+            Mode::Review => REVIEW_PROMPT.to_owned(),
+            Mode::Translate => TRANSLATE_PROMPT.to_owned(),
+            Mode::Phrase => PHRASE_PROMPT.to_owned(),
+            Mode::Auto => format!(
+                "先默默识别输入里的文字，再判断它主要是中文还是英文，然后**只执行**对应的一个任务，严格按那个任务要求的格式输出，不要同时输出两种。\n\n\
+                 - 主要是中文 → 执行【任务 A：翻译】\n\
+                 - 主要是英文 → 执行【任务 B：审阅】\n\n\
+                 ===== 任务 A：翻译 =====\n{TRANSLATE_PROMPT}\n\n\
+                 ===== 任务 B：审阅 =====\n{REVIEW_PROMPT}"
+            ),
         }
     }
 
@@ -125,15 +137,17 @@ impl Mode {
         match self {
             Mode::Review | Mode::Phrase => "请审阅这张图片里的英文写作。",
             Mode::Translate => "请把这张图片里的中文翻译成地道英语，并挑出值得学的表达。",
+            Mode::Auto => "请处理这张图片里的文字。",
         }
     }
 
-    /// The section whose body gets copied to the pasteboard; empty = nothing to copy.
-    fn primary_section(self) -> &'static str {
+    /// Section headers whose body gets copied to the pasteboard; first match wins.
+    fn primary_sections(self) -> &'static [&'static str] {
         match self {
-            Mode::Review => "## Rewrite",
-            Mode::Translate => "## Translation",
-            Mode::Phrase => "",
+            Mode::Review => &["## Rewrite"],
+            Mode::Translate => &["## Translation"],
+            Mode::Phrase => &[],
+            Mode::Auto => &["## Translation", "## Rewrite"],
         }
     }
 
@@ -142,6 +156,7 @@ impl Mode {
             Mode::Review => "I've got the revised text",
             Mode::Translate => "Translation copied",
             Mode::Phrase => "",
+            Mode::Auto => "Copied to clipboard",
         }
     }
 
@@ -150,6 +165,7 @@ impl Mode {
             Mode::Review => "review",
             Mode::Translate => "translate",
             Mode::Phrase => "phrase",
+            Mode::Auto => "auto",
         }
     }
 }
@@ -160,6 +176,48 @@ fn looks_like_phrase(text: &str) -> bool {
     !t.is_empty()
         && !t.contains(['.', '?', '!', ',', ';', ':', '\n'])
         && t.split_whitespace().count() <= 4
+}
+
+/// A lone argument naming an existing image file is an image payload, not text.
+fn image_path_arg(args: &[String]) -> Option<&str> {
+    let [arg] = args else { return None };
+    let ext = Path::new(arg).extension()?.to_str()?.to_ascii_lowercase();
+    let known = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "heic");
+    (known && Path::new(arg).is_file()).then_some(arg.as_str())
+}
+
+fn mime_for(path: &str) -> String {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg".to_owned(),
+        other => format!("image/{other}"),
+    }
+}
+
+fn read_image_file(path: &str) -> Result<Payload, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Error: read {path}: {e}"))?;
+    Ok(Payload::Image(base64_encode(&bytes), mime_for(path)))
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = u32::from_be_bytes([0, b[0], b[1], b[2]]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(TABLE[(n >> (18 - 6 * i) & 0x3f) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
 fn main() -> std::process::ExitCode {
@@ -188,7 +246,16 @@ fn execute() -> i32 {
         }
     };
 
-    let payload = if !arg_text.is_empty() {
+    let payload = if let Some(path) = image_path_arg(&arg_text) {
+        match read_image_file(path) {
+            Ok(p) => p,
+            Err(e) => {
+                logging::error("input.read", &e);
+                eprintln!("{e}");
+                return 1;
+            }
+        }
+    } else if !arg_text.is_empty() {
         Payload::Text(arg_text.join(" "))
     } else if let Some(text) = stdin_text {
         Payload::Text(text)
@@ -211,7 +278,7 @@ fn execute() -> i32 {
     let mode = pick_mode(&payload, force_translate, force_review, force_phrase);
     let payload_kind = match &payload {
         Payload::Text(text) => format!("text bytes={}", text.len()),
-        Payload::Image(image) => format!("image base64_bytes={}", image.len()),
+        Payload::Image(image, mime) => format!("image mime={mime} base64_bytes={}", image.len()),
     };
     let mode_name = mode.name();
     logging::info(
@@ -219,7 +286,7 @@ fn execute() -> i32 {
         &format!("success kind={payload_kind} mode={mode_name}"),
     );
 
-    let deepseek_config = match llm::provider_config("deepseek") {
+    let provider_config = match llm::provider_config(PROVIDER) {
         Ok(c) => c,
         Err(e) => {
             logging::error("llm.config", &e);
@@ -228,15 +295,15 @@ fn execute() -> i32 {
         }
     };
 
-    let request = logging::operation("llm.request", format!("provider=deepseek mode={mode_name}"));
+    let request = logging::operation("llm.request", format!("provider={PROVIDER} mode={mode_name}"));
     let spinner = Spinner::start_if_tty(mode);
     let result = match &payload {
         Payload::Text(text) => {
-            llm::invoke_provider("deepseek", text, mode.system_prompt())
+            llm::invoke_provider(PROVIDER, text, &mode.system_prompt())
         }
-        Payload::Image(_) => {
-            let body = build_request(&deepseek_config.model, &payload, mode);
-            call_api(&deepseek_config.url, &deepseek_config.api_key, &body)
+        Payload::Image(..) => {
+            let body = build_request(&provider_config.model, &payload, mode);
+            call_api(&provider_config.url, &provider_config.api_key, &body)
         }
     };
     spinner.stop();
@@ -273,7 +340,7 @@ fn execute() -> i32 {
                     notify("en", mode.copied_notice());
                 }
                 _ => match mode {
-                    Mode::Phrase => {}
+                    Mode::Phrase | Mode::Auto => {}
                     Mode::Review => {
                         if response.contains("## 学习点") {
                             notify("en", "Native English — notes ready");
@@ -318,15 +385,19 @@ fn pick_mode(
     match payload {
         Payload::Text(t) if has_chinese(t) => Mode::Translate,
         Payload::Text(t) if looks_like_phrase(t) => Mode::Phrase,
-        _ => Mode::Review,
+        Payload::Text(_) => Mode::Review,
+        // Can't tell the language of an image before OCR — let the model route.
+        Payload::Image(..) => Mode::Auto,
     }
 }
 
 fn extract_primary(response: &str, mode: Mode) -> Option<String> {
-    let header = mode.primary_section();
-    if header.is_empty() {
-        return None;
-    }
+    mode.primary_sections()
+        .iter()
+        .find_map(|header| section_body(response, header))
+}
+
+fn section_body(response: &str, header: &str) -> Option<String> {
     let mut in_section = false;
     let mut lines: Vec<&str> = Vec::new();
     for line in response.lines() {
@@ -391,7 +462,7 @@ fn compose_document(payload: &Payload, response: &str) -> String {
                 .join("\n");
             format!("{quoted}\n\n{response}")
         }
-        Payload::Image(_) => response.to_owned(),
+        Payload::Image(..) => response.to_owned(),
     }
 }
 
@@ -433,6 +504,7 @@ impl Spinner {
             Mode::Review => "reviewing",
             Mode::Translate => "translating",
             Mode::Phrase => "looking up",
+            Mode::Auto => "reading",
         };
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = stop.clone();
@@ -480,7 +552,7 @@ fn append_log(payload: &Payload, response: &str, mode: Mode) -> Result<(), Strin
 
     let input_block = match payload {
         Payload::Text(t) => t.trim().to_owned(),
-        Payload::Image(_) => "[image from clipboard]".to_owned(),
+        Payload::Image(..) => "[image]".to_owned(),
     };
 
     let mode_tag = mode.name();
@@ -501,9 +573,9 @@ fn append_log(payload: &Payload, response: &str, mode: Mode) -> Result<(), Strin
 fn build_request(model: &str, payload: &Payload, mode: Mode) -> String {
     let user_content = match payload {
         Payload::Text(t) => Value::String(t.clone()),
-        Payload::Image(b64) => json!([
+        Payload::Image(b64, mime) => json!([
             {"type": "text", "text": mode.image_user_text()},
-            {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{}", b64)}}
+            {"type": "image_url", "image_url": {"url": format!("data:{mime};base64,{b64}")}}
         ]),
     };
 
@@ -577,7 +649,7 @@ fn read_clipboard() -> Result<Option<Payload>, String> {
         || info.contains("picture")
     {
         if let Some(b64) = read_clipboard_image()? {
-            return Ok(Some(Payload::Image(b64)));
+            return Ok(Some(Payload::Image(b64, "image/png".to_owned())));
         }
     }
 
@@ -643,6 +715,16 @@ fn read_clipboard_image() -> Result<Option<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_matches_reference() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64_encode(&[0xff, 0xfe, 0xfd]), "//79");
+    }
 
     #[test]
     fn phrase_routing() {

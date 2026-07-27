@@ -141,7 +141,8 @@ pub fn provider_config(provider: &str) -> Result<ProviderConfig, String> {
         }),
         "gemini" | "llm" => Ok(ProviderConfig {
             api_key: std::env::var("GEMINI_API_KEY").unwrap_or_default(),
-            model: std::env::var("GEMINI_MODEL_ID").unwrap_or_else(|_| "gemini-2.5-flash".to_owned()),
+            model: std::env::var("GEMINI_MODEL_ID")
+                .unwrap_or_else(|_| "gemini-3.5-flash-lite".to_owned()),
             url: format!(
                 "{}/chat/completions",
                 std::env::var("GEMINI_BASE_URL").unwrap_or_else(|_| {
