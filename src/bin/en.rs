@@ -101,6 +101,9 @@ const PHRASE_PROMPT: &str = r#"你是一位对 phrasal verbs 和英语搭配极�
 列出 1-3 个最容易跟它混淆的短语，并用一句话中文说明区别（用 Markdown 列表）"#;
 
 const PROVIDER: &str = "gemini";
+const FALLBACK_PROVIDER: &str = "deepseek";
+const IMAGE_PROVIDER: &str = "kimi";
+const IMAGE_MODEL: &str = "kimi-k3";
 
 enum Payload {
     Text(String),
@@ -286,24 +289,33 @@ fn execute() -> i32 {
         &format!("success kind={payload_kind} mode={mode_name}"),
     );
 
-    let provider_config = match llm::provider_config(PROVIDER) {
-        Ok(c) => c,
-        Err(e) => {
-            logging::error("llm.config", &e);
-            eprintln!("{e}");
-            return 1;
-        }
-    };
-
-    let request = logging::operation("llm.request", format!("provider={PROVIDER} mode={mode_name}"));
+    let request = logging::operation("llm.request", format!("mode={mode_name}"));
     let spinner = Spinner::start_if_tty(mode);
     let result = match &payload {
         Payload::Text(text) => {
-            llm::invoke_provider(PROVIDER, text, &mode.system_prompt())
+            let system = mode.system_prompt();
+            match llm::invoke_provider(PROVIDER, text, &system) {
+                Ok(response) => Ok(response),
+                Err(err) => {
+                    logging::warn(
+                        "llm.request",
+                        &format!("{PROVIDER} failed ({err}); falling back to {FALLBACK_PROVIDER}"),
+                    );
+                    llm::invoke_provider(FALLBACK_PROVIDER, text, &system)
+                }
+            }
         }
         Payload::Image(..) => {
-            let body = build_request(&provider_config.model, &payload, mode);
-            call_api(&provider_config.url, &provider_config.api_key, &body)
+            let config = match llm::provider_config(IMAGE_PROVIDER) {
+                Ok(c) => c,
+                Err(e) => {
+                    logging::error("llm.config", &e);
+                    eprintln!("{e}");
+                    return 1;
+                }
+            };
+            let body = build_request(IMAGE_MODEL, &payload, mode);
+            call_api(&config.url, &config.api_key, &body)
         }
     };
     spinner.stop();
