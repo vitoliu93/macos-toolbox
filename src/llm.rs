@@ -154,13 +154,13 @@ pub fn provider_config(provider: &str) -> Result<ProviderConfig, String> {
         "openrouter" => Ok(ProviderConfig {
             api_key: std::env::var("OPENROUTER_API_KEY").unwrap_or_default(),
             model: std::env::var("OPENROUTER_MODEL_ID")
-                .unwrap_or_else(|_| "openai/gpt-4o-mini".to_owned()),
+                .unwrap_or_else(|_| "openai/gpt-5.6-luna".to_owned()),
             url: format!(
                 "{}/chat/completions",
                 std::env::var("OPENROUTER_BASE_URL")
                     .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_owned())
             ),
-            extra: json!({}),
+            extra: json!({ "provider": { "only": ["OpenAI"] } }),
         }),
         "deepseek" => Ok(ProviderConfig {
             api_key: std::env::var("DEEPSEEK_API_KEY").unwrap_or_default(),
