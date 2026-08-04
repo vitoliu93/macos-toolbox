@@ -100,8 +100,29 @@ const PHRASE_PROMPT: &str = r#"你是一位对 phrasal verbs 和英语搭配极�
 ## 易混清点
 列出 1-3 个最容易跟它混淆的短语，并用一句话中文说明区别（用 Markdown 列表）"#;
 
-const PROVIDER: &str = "gemini";
-const FALLBACK_PROVIDER: &str = "deepseek";
+const LEARN_PROMPT: &str = r#"你是一位母语级英语教练，服务对象是一位中文背景的程序员。他会粘贴一段英文——可能是单词、短语、句子或段落；来源可能是他读到的母语英语，也可能是他自己写的、带 Chinglish 的文字。你的任务是让他从中学到表达，不要改写全文。
+
+严格按下面的格式输出，不要加任何前言或结尾，必须保留 `## 学习点` 这个标题：
+
+## 学习点
+- **原文**: "<输入中值得讲的片段>"
+  **要点**: <用中文 1-2 句解释：含义、为什么地道、什么场景用、可以怎么迁移到自己的表达里；必要时补一个常见近义说法或对照的中式直译>
+
+如果某个片段本身有问题（Chinglish、搭配错误、啰嗦生硬），不要改写整段，把它也作为学习点指出来，用这种格式：
+
+- **原文**: "<有问题的片段>"
+  **改为**: "<更地道的写法>"
+  **要点**: <用中文 1-2 句说明哪里不地道、为什么这样改>
+
+选材原则：
+- 输入是单词/短语：1-3 条，覆盖核心含义、语感（正式/随意/褒贬）、最典型的使用场景和常见搭配。
+- 输入是句子/段落：1-6 条最有学习价值的，优先挑母语者常用的固定搭配 / 习语 / phrasal verb、中文背景容易用得不自然的动词/副词/连接词/介词、句式节奏和语气层次、容易混淆的近义表达。
+- 学习点必须基于输入真实出现的表达，不要为了凑数编造语法点。
+- 如果输入自然但实在没什么值得讲的，只输出一行：`Looks natural.` 然后停止。
+
+如果输入是图片，先默默识别图中的英文，再按上面格式输出，不要提及"图片"或 OCR 过程。"#;
+
+const MODEL: &str = "gemini-3.5-flash-lite";
 const IMAGE_PROVIDER: &str = "kimi";
 const IMAGE_MODEL: &str = "kimi-k3";
 
@@ -111,8 +132,10 @@ enum Payload {
     Image(String, String),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
+    /// Default for English text: extract learning points, never rewrite.
+    Learn,
     Review,
     Translate,
     Phrase,
@@ -123,6 +146,7 @@ enum Mode {
 impl Mode {
     fn system_prompt(self) -> String {
         match self {
+            Mode::Learn => LEARN_PROMPT.to_owned(),
             Mode::Review => REVIEW_PROMPT.to_owned(),
             Mode::Translate => TRANSLATE_PROMPT.to_owned(),
             Mode::Phrase => PHRASE_PROMPT.to_owned(),
@@ -138,6 +162,7 @@ impl Mode {
 
     fn image_user_text(self) -> &'static str {
         match self {
+            Mode::Learn => "请讲解这张图片里英文中值得学的表达。",
             Mode::Review | Mode::Phrase => "请审阅这张图片里的英文写作。",
             Mode::Translate => "请把这张图片里的中文翻译成地道英语，并挑出值得学的表达。",
             Mode::Auto => "请处理这张图片里的文字。",
@@ -147,6 +172,7 @@ impl Mode {
     /// Section headers whose body gets copied to the pasteboard; first match wins.
     fn primary_sections(self) -> &'static [&'static str] {
         match self {
+            Mode::Learn => &[],
             Mode::Review => &["## Rewrite"],
             Mode::Translate => &["## Translation"],
             Mode::Phrase => &[],
@@ -156,6 +182,7 @@ impl Mode {
 
     fn copied_notice(self) -> &'static str {
         match self {
+            Mode::Learn => "",
             Mode::Review => "I've got the revised text",
             Mode::Translate => "Translation copied",
             Mode::Phrase => "",
@@ -165,20 +192,13 @@ impl Mode {
 
     fn name(self) -> &'static str {
         match self {
+            Mode::Learn => "learn",
             Mode::Review => "review",
             Mode::Translate => "translate",
             Mode::Phrase => "phrase",
             Mode::Auto => "auto",
         }
     }
-}
-
-/// A bare word or short phrase (no sentence punctuation) is a lookup, not writing to review.
-fn looks_like_phrase(text: &str) -> bool {
-    let t = text.trim();
-    !t.is_empty()
-        && !t.contains(['.', '?', '!', ',', ';', ':', '\n'])
-        && t.split_whitespace().count() <= 4
 }
 
 /// A lone argument naming an existing image file is an image payload, not text.
@@ -294,16 +314,7 @@ fn execute() -> i32 {
     let result = match &payload {
         Payload::Text(text) => {
             let system = mode.system_prompt();
-            match llm::invoke_provider(PROVIDER, text, &system) {
-                Ok(response) => Ok(response),
-                Err(err) => {
-                    logging::warn(
-                        "llm.request",
-                        &format!("{PROVIDER} failed ({err}); falling back to {FALLBACK_PROVIDER}"),
-                    );
-                    llm::invoke_provider(FALLBACK_PROVIDER, text, &system)
-                }
-            }
+            llm::invoke_model(MODEL, text, &system)
         }
         Payload::Image(..) => {
             let config = match llm::provider_config(IMAGE_PROVIDER) {
@@ -352,7 +363,7 @@ fn execute() -> i32 {
                     notify("en", mode.copied_notice());
                 }
                 _ => match mode {
-                    Mode::Phrase | Mode::Auto => {}
+                    Mode::Learn | Mode::Phrase | Mode::Auto => {}
                     Mode::Review => {
                         if response.contains("## 学习点") {
                             notify("en", "Native English — notes ready");
@@ -396,8 +407,8 @@ fn pick_mode(
     }
     match payload {
         Payload::Text(t) if has_chinese(t) => Mode::Translate,
-        Payload::Text(t) if looks_like_phrase(t) => Mode::Phrase,
-        Payload::Text(_) => Mode::Review,
+        // English text defaults to learning mode, phrase or sentence alike.
+        Payload::Text(_) => Mode::Learn,
         // Can't tell the language of an image before OCR — let the model route.
         Payload::Image(..) => Mode::Auto,
     }
@@ -513,6 +524,7 @@ impl Spinner {
             return Self { stop: None, handle: None };
         }
         let label = match mode {
+            Mode::Learn => "learning",
             Mode::Review => "reviewing",
             Mode::Translate => "translating",
             Mode::Phrase => "looking up",
@@ -739,12 +751,32 @@ mod tests {
     }
 
     #[test]
-    fn phrase_routing() {
-        assert!(looks_like_phrase("take out"));
-        assert!(looks_like_phrase("be watched out"));
-        assert!(!looks_like_phrase("Take it out of the oven."));
-        assert!(!looks_like_phrase("we should carry on with this plan"));
-        assert!(!looks_like_phrase("carry on, please"));
-        assert!(!looks_like_phrase("  "));
+    fn mode_routing() {
+        let text = |s: &str| Payload::Text(s.to_owned());
+        // English text defaults to learn, phrase or sentence alike.
+        assert_eq!(pick_mode(&text("take out"), false, false, false), Mode::Learn);
+        assert_eq!(
+            pick_mode(&text("Take it out of the oven."), false, false, false),
+            Mode::Learn
+        );
+        // Chinese still goes to translate.
+        assert_eq!(
+            pick_mode(&text("今天天气不错"), false, false, false),
+            Mode::Translate
+        );
+        // Force flags win over the default.
+        assert_eq!(pick_mode(&text("take out"), false, false, true), Mode::Phrase);
+        assert_eq!(pick_mode(&text("hello"), false, true, false), Mode::Review);
+        assert_eq!(pick_mode(&text("hello"), true, false, false), Mode::Translate);
+        // Images route themselves after OCR.
+        assert_eq!(
+            pick_mode(
+                &Payload::Image("b64".to_owned(), "image/png".to_owned()),
+                false,
+                false,
+                false
+            ),
+            Mode::Auto
+        );
     }
 }

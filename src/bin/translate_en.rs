@@ -23,7 +23,7 @@ fn execute() -> i32 {
         "translate.request",
         &format!("input_bytes={}", input.user_prompt.len()),
     );
-    match vito_bin::llm::invoke_provider("deepseek", &input.user_prompt, SYSTEM_PROMPT) {
+    match vito_bin::llm::invoke_model("deepseek-v4-flash", &input.user_prompt, SYSTEM_PROMPT) {
         Ok(response) => {
             vito_bin::logging::info(
                 "translate.response",

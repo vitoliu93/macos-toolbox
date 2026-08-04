@@ -51,6 +51,71 @@ pub fn read_prompt_input(
     })
 }
 
+#[derive(Debug)]
+pub struct ModelRoute {
+    pub provider: &'static str,
+    pub model_id: &'static str,
+    pub fallback_model_id: &'static str,
+    pub extra: Value,
+}
+
+pub fn model_route(model: &str) -> Result<ModelRoute, String> {
+    match model {
+        "deepseek-v4-flash" => Ok(ModelRoute {
+            provider: "deepseek",
+            model_id: "deepseek-v4-flash",
+            fallback_model_id: "deepseek/deepseek-v4-flash",
+            extra: json!({}),
+        }),
+        "deepseek-v4-pro" => Ok(ModelRoute {
+            provider: "deepseek",
+            model_id: "deepseek-v4-pro",
+            fallback_model_id: "deepseek/deepseek-v4-pro",
+            extra: json!({}),
+        }),
+        "gemini-3.5-flash-lite" => Ok(ModelRoute {
+            provider: "gemini",
+            model_id: "gemini-3.5-flash-lite",
+            fallback_model_id: "google/gemini-3.5-flash-lite",
+            extra: json!({}),
+        }),
+        "gpt-5.6-luna" => Ok(ModelRoute {
+            provider: "openrouter",
+            model_id: "openai/gpt-5.6-luna",
+            fallback_model_id: "openai/gpt-5.6-luna",
+            extra: json!({ "provider": { "only": ["OpenAI"] } }),
+        }),
+        _ => Err(format!(
+            "Unknown model: {model}. Available models: deepseek-v4-flash, deepseek-v4-pro, gemini-3.5-flash-lite, gpt-5.6-luna"
+        )),
+    }
+}
+
+pub fn invoke_model(model: &str, user_prompt: &str, system_prompt: &str) -> Result<String, String> {
+    let route = model_route(model)?;
+    let mut config = provider_config(route.provider)?;
+    config.model = route.model_id.to_owned();
+    config.extra = route.extra;
+
+    match call_provider(config, user_prompt, system_prompt) {
+        Ok(content) => Ok(content),
+        Err(err) if route.provider != "openrouter" => {
+            logging::warn(
+                "llm.model",
+                &format!(
+                    "{model} via {} failed ({err}); falling back to openrouter",
+                    route.provider
+                ),
+            );
+            let mut fallback = provider_config("openrouter")?;
+            fallback.model = route.fallback_model_id.to_owned();
+            fallback.extra = json!({});
+            call_provider(fallback, user_prompt, system_prompt)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 pub fn invoke_provider(provider: &str, user_prompt: &str, system_prompt: &str) -> Result<String, String> {
     let config = provider_config(provider)?;
     call_provider(config, user_prompt, system_prompt)
@@ -211,13 +276,43 @@ fn extract_content(body: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_content, normalize_provider, payload_json};
+    use super::{extract_content, model_route, normalize_provider, payload_json};
     use serde_json::json;
 
     #[test]
     fn normalizes_provider_name() {
         assert_eq!(normalize_provider("kimi").unwrap(), "kimi");
         assert_eq!(normalize_provider("llm").unwrap(), "llm");
+    }
+
+    #[test]
+    fn routes_registered_models() {
+        let flash = model_route("deepseek-v4-flash").unwrap();
+        assert_eq!(flash.provider, "deepseek");
+        assert_eq!(flash.model_id, "deepseek-v4-flash");
+        assert_eq!(flash.fallback_model_id, "deepseek/deepseek-v4-flash");
+        assert_eq!(flash.extra, json!({}));
+
+        let pro = model_route("deepseek-v4-pro").unwrap();
+        assert_eq!(pro.provider, "deepseek");
+        assert_eq!(pro.model_id, "deepseek-v4-pro");
+        assert_eq!(pro.fallback_model_id, "deepseek/deepseek-v4-pro");
+
+        let gemini = model_route("gemini-3.5-flash-lite").unwrap();
+        assert_eq!(gemini.provider, "gemini");
+        assert_eq!(gemini.model_id, "gemini-3.5-flash-lite");
+        assert_eq!(gemini.fallback_model_id, "google/gemini-3.5-flash-lite");
+
+        let gpt = model_route("gpt-5.6-luna").unwrap();
+        assert_eq!(gpt.provider, "openrouter");
+        assert_eq!(gpt.model_id, "openai/gpt-5.6-luna");
+        assert_eq!(gpt.extra["provider"]["only"][0], "OpenAI");
+    }
+
+    #[test]
+    fn rejects_unknown_model() {
+        let err = model_route("no-such-model").unwrap_err();
+        assert!(err.contains("Unknown model: no-such-model"));
     }
 
     #[test]

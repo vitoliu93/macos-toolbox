@@ -1,5 +1,5 @@
 const DEFAULT_SYSTEM_PROMPT: &str = "You are a helpful AI assistant. Provide clear, concise responses.";
-const DEFAULT_PROVIDER: &str = "gemini";
+const DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
 
 fn main() -> std::process::ExitCode {
     vito_bin::logging::run("call_llm", execute)
@@ -14,8 +14,8 @@ fn execute() -> i32 {
         }
     };
 
-    let provider = match vito_bin::llm::normalize_provider(&cli.provider) {
-        Ok(provider) => provider,
+    let model = match vito_bin::llm::model_route(&cli.model) {
+        Ok(_) => cli.model.as_str(),
         Err(message) => {
             eprintln!("{message}");
             return 1;
@@ -39,12 +39,12 @@ fn execute() -> i32 {
     vito_bin::logging::info(
         "llm.request",
         &format!(
-            "provider={provider} prompt_bytes={} system_bytes={}",
+            "model={model} prompt_bytes={} system_bytes={}",
             input.user_prompt.len(),
             input.system_prompt.len()
         ),
     );
-    match vito_bin::llm::invoke_provider(provider, &input.user_prompt, &input.system_prompt) {
+    match vito_bin::llm::invoke_model(model, &input.user_prompt, &input.system_prompt) {
         Ok(response) => {
             vito_bin::logging::info(
                 "llm.response",
@@ -62,26 +62,26 @@ fn execute() -> i32 {
 }
 
 struct CliArgs {
-    provider: String,
+    model: String,
     user_prompt: Option<String>,
     system_prompt: Option<String>,
 }
 
 fn parse_cli() -> Result<CliArgs, String> {
-    let mut provider = DEFAULT_PROVIDER.to_owned();
+    let mut model = DEFAULT_MODEL.to_owned();
     let mut positional = Vec::new();
     let mut args = vito_bin::logging::args();
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--provider" => {
+            "--model" => {
                 let Some(value) = args.next() else {
-                    return Err("Error: --provider requires a value".to_owned());
+                    return Err("Error: --model requires a value".to_owned());
                 };
-                provider = value;
+                model = value;
             }
-            value if value.starts_with("--provider=") => {
-                provider = value.trim_start_matches("--provider=").to_owned();
+            value if value.starts_with("--model=") => {
+                model = value.trim_start_matches("--model=").to_owned();
             }
             value if value.starts_with('-') => {
                 return Err(format!("Error: unknown option: {value}"));
@@ -91,7 +91,7 @@ fn parse_cli() -> Result<CliArgs, String> {
     }
 
     Ok(CliArgs {
-        provider,
+        model,
         user_prompt: positional.first().cloned(),
         system_prompt: positional.get(1).cloned(),
     })
