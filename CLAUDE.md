@@ -7,8 +7,5 @@
   Rust”设计，不加跨平台兼容层。
 - 命名偏好是统一使用 snake_case；更看重一致性、低心智负担和真实日常可用性，而不是照搬正式项
   目的分发或命名习惯。可以自由发挥，但尽量朝更轻、更直接、更少维护步骤的方向收敛。
-- voice_key(虚拟 HID 右⌘ 触发豆包语音)是 root launchd 守护 + socket 客户端的
-  双形态命令,背景、更新/卸载流程、Karabiner 鼠标键位表和踩坑记录见
-  docs/voice_key.md——动它之前先读。
 - Keyboard Maestro 宏由 agent 脚本化增删改(Engine 空跑验证 → Editor 持久化),
   SOP、坑清单和现有热键宏见 docs/keyboard_maestro.md——加宏之前先读。
