@@ -112,9 +112,8 @@ const REWRITE_PROMPT: &str = r#"你是一位母语级英语教练，服务对象
 
 如果输入是图片，先默默识别图中的英文，再按上面格式输出，不要提及"图片"或 OCR 过程。"#;
 
-const MODEL: &str = "gemini-3.5-flash-lite";
-const IMAGE_PROVIDER: &str = "gemini";
-const IMAGE_FALLBACK_MODEL: &str = "openai/gpt-5.6-luna";
+const TEXT_MODEL: &str = "deepseek-v4-flash";
+const IMAGE_MODEL: &str = "gpt-5.6-luna";
 
 pub enum Payload {
     Text(String),
@@ -313,7 +312,7 @@ fn execute(forced: Option<Mode>) -> i32 {
     let result = match &payload {
         Payload::Text(text) => {
             let system = mode.system_prompt();
-            llm::invoke_model(MODEL, text, &system)
+            llm::invoke_model(TEXT_MODEL, text, &system)
         }
         Payload::Image(..) => call_image(&payload, mode),
     };
@@ -582,20 +581,24 @@ fn append_log(payload: &Payload, response: &str, mode: Mode) -> Result<(), Strin
         .map_err(|e| format!("write {path}: {e}"))
 }
 
-/// Image requests: gemini first, openrouter luna on failure (mirrors the text path's fallback).
+/// Image requests: IMAGE_MODEL first, shared fallback model on failure (mirrors the text path).
 fn call_image(payload: &Payload, mode: Mode) -> Result<String, String> {
-    let config = llm::provider_config(IMAGE_PROVIDER)?;
-    let body = build_request(MODEL, payload, mode, &json!({}));
-    match call_api(&config.url, &config.api_key, &body) {
+    let send = |model: &str| -> Result<String, String> {
+        let config = llm::routed_config(model)?;
+        let body = build_request(&config.model, payload, mode, &config.extra);
+        call_api(&config.url, &config.api_key, &body)
+    };
+    match send(IMAGE_MODEL) {
         Ok(text) => Ok(text),
         Err(err) => {
             logging::warn(
                 "llm.model",
-                &format!("image via {IMAGE_PROVIDER} failed ({err}); falling back to openrouter"),
+                &format!(
+                    "image via {IMAGE_MODEL} failed ({err}); falling back to {}",
+                    llm::FALLBACK_MODEL
+                ),
             );
-            let fallback = llm::provider_config("openrouter")?;
-            let body = build_request(IMAGE_FALLBACK_MODEL, payload, mode, &fallback.extra);
-            call_api(&fallback.url, &fallback.api_key, &body)
+            send(llm::FALLBACK_MODEL)
         }
     }
 }

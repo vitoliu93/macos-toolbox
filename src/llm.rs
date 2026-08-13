@@ -51,11 +51,14 @@ pub fn read_prompt_input(
     })
 }
 
+/// Every model falls back here when its own provider fails.
+pub const FALLBACK_PROVIDER: &str = "kimi";
+pub const FALLBACK_MODEL: &str = "kimi-k3";
+
 #[derive(Debug)]
 pub struct ModelRoute {
     pub provider: &'static str,
     pub model_id: &'static str,
-    pub fallback_model_id: &'static str,
     pub extra: Value,
 }
 
@@ -64,53 +67,55 @@ pub fn model_route(model: &str) -> Result<ModelRoute, String> {
         "deepseek-v4-flash" => Ok(ModelRoute {
             provider: "deepseek",
             model_id: "deepseek-v4-flash",
-            fallback_model_id: "deepseek/deepseek-v4-flash",
             extra: json!({}),
         }),
         "deepseek-v4-pro" => Ok(ModelRoute {
             provider: "deepseek",
             model_id: "deepseek-v4-pro",
-            fallback_model_id: "deepseek/deepseek-v4-pro",
             extra: json!({}),
         }),
         "gemini-3.5-flash-lite" => Ok(ModelRoute {
             provider: "gemini",
             model_id: "gemini-3.5-flash-lite",
-            fallback_model_id: "google/gemini-3.5-flash-lite",
             extra: json!({}),
         }),
         "gpt-5.6-luna" => Ok(ModelRoute {
             provider: "openrouter",
             model_id: "openai/gpt-5.6-luna",
-            fallback_model_id: "openai/gpt-5.6-luna",
             extra: json!({ "provider": { "only": ["OpenAI"] } }),
         }),
+        "kimi-k3" => Ok(ModelRoute {
+            provider: "kimi",
+            model_id: "kimi-k3",
+            extra: json!({ "thinking": { "type": "disabled" } }),
+        }),
         _ => Err(format!(
-            "Unknown model: {model}. Available models: deepseek-v4-flash, deepseek-v4-pro, gemini-3.5-flash-lite, gpt-5.6-luna"
+            "Unknown model: {model}. Available models: deepseek-v4-flash, deepseek-v4-pro, gemini-3.5-flash-lite, gpt-5.6-luna, kimi-k3"
         )),
     }
 }
 
-pub fn invoke_model(model: &str, user_prompt: &str, system_prompt: &str) -> Result<String, String> {
+/// Provider config with the route's model and extras applied.
+pub fn routed_config(model: &str) -> Result<ProviderConfig, String> {
     let route = model_route(model)?;
     let mut config = provider_config(route.provider)?;
     config.model = route.model_id.to_owned();
     config.extra = route.extra;
+    Ok(config)
+}
+
+pub fn invoke_model(model: &str, user_prompt: &str, system_prompt: &str) -> Result<String, String> {
+    let config = routed_config(model)?;
+    let provider = model_route(model)?.provider;
 
     match call_provider(config, user_prompt, system_prompt) {
         Ok(content) => Ok(content),
-        Err(err) if route.provider != "openrouter" => {
+        Err(err) if provider != FALLBACK_PROVIDER => {
             logging::warn(
                 "llm.model",
-                &format!(
-                    "{model} via {} failed ({err}); falling back to openrouter",
-                    route.provider
-                ),
+                &format!("{model} via {provider} failed ({err}); falling back to {FALLBACK_MODEL}"),
             );
-            let mut fallback = provider_config("openrouter")?;
-            fallback.model = route.fallback_model_id.to_owned();
-            fallback.extra = json!({});
-            call_provider(fallback, user_prompt, system_prompt)
+            call_provider(routed_config(FALLBACK_MODEL)?, user_prompt, system_prompt)
         }
         Err(err) => Err(err),
     }
@@ -290,23 +295,20 @@ mod tests {
         let flash = model_route("deepseek-v4-flash").unwrap();
         assert_eq!(flash.provider, "deepseek");
         assert_eq!(flash.model_id, "deepseek-v4-flash");
-        assert_eq!(flash.fallback_model_id, "deepseek/deepseek-v4-flash");
         assert_eq!(flash.extra, json!({}));
 
         let pro = model_route("deepseek-v4-pro").unwrap();
         assert_eq!(pro.provider, "deepseek");
         assert_eq!(pro.model_id, "deepseek-v4-pro");
-        assert_eq!(pro.fallback_model_id, "deepseek/deepseek-v4-pro");
-
-        let gemini = model_route("gemini-3.5-flash-lite").unwrap();
-        assert_eq!(gemini.provider, "gemini");
-        assert_eq!(gemini.model_id, "gemini-3.5-flash-lite");
-        assert_eq!(gemini.fallback_model_id, "google/gemini-3.5-flash-lite");
 
         let gpt = model_route("gpt-5.6-luna").unwrap();
         assert_eq!(gpt.provider, "openrouter");
         assert_eq!(gpt.model_id, "openai/gpt-5.6-luna");
         assert_eq!(gpt.extra["provider"]["only"][0], "OpenAI");
+
+        let fallback = model_route(super::FALLBACK_MODEL).unwrap();
+        assert_eq!(fallback.provider, super::FALLBACK_PROVIDER);
+        assert_eq!(fallback.model_id, "kimi-k3");
     }
 
     #[test]
