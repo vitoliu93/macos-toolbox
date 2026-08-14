@@ -5,7 +5,7 @@ fn main() -> std::process::ExitCode {
 }
 
 fn execute() -> i32 {
-    let input = match vito_bin::llm::read_prompt_input(
+    let input = match vito_bin::agent::read_prompt_input(
         vito_bin::logging::args().next().as_deref(),
         None,
         "Error: no input. Provide an argument or pipe data.",
@@ -23,7 +23,12 @@ fn execute() -> i32 {
         "translate.request",
         &format!("input_bytes={}", input.user_prompt.len()),
     );
-    match vito_bin::llm::invoke_model("deepseek-v4-flash", &input.user_prompt, SYSTEM_PROMPT) {
+    match vito_bin::agent::run(&vito_bin::agent::Request {
+        model: "deepseek-v4-flash",
+        system: SYSTEM_PROMPT,
+        user: &input.user_prompt,
+        image: None,
+    }) {
         Ok(response) => {
             vito_bin::logging::info(
                 "translate.response",

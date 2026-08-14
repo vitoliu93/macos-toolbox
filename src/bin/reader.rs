@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use vito_bin::llm;
+use vito_bin::agent;
 use vito_bin::logging;
 
 const X_API_TWEET_URL: &str = "https://api.x.com/2/tweets";
@@ -66,7 +66,12 @@ fn execute() -> i32 {
             format!("provider=deepseek input_bytes={}", raw_content.len()),
         );
         clean_content_or_original(raw_content, |content| {
-            let result = llm::invoke_provider("deepseek", content, CLEAN_SYSTEM_PROMPT);
+            let result = agent::run(&agent::Request {
+                model: "deepseek-v4-flash",
+                system: CLEAN_SYSTEM_PROMPT,
+                user: content,
+                image: None,
+            });
             match &result {
                 Ok(value) => clean.success(format!("output_bytes={}", value.len())),
                 Err(_) => clean.failure("request_failed; see stderr"),
@@ -409,12 +414,12 @@ fn filename_for_content(title: &str, content: &str) -> String {
         let context: String = content.chars().take(500).collect();
         let user_prompt = format!("{}\n\n{}", title, context);
         let system_prompt = "Output ONLY a short title that captures the core topic. Use the same language as the content. Keep it under 25 characters total. No quotes, no punctuation, no explanation.";
-        let raw = match llm::invoke_with_model(
-            "gemini",
-            "models/gemini-3.1-flash-lite-preview",
-            &user_prompt,
-            system_prompt,
-        ) {
+        let raw = match agent::run(&agent::Request {
+            model: "gemini-3.1-flash-lite-preview",
+            system: system_prompt,
+            user: &user_prompt,
+            image: None,
+        }) {
             Ok(summary) => summary.trim().to_owned(),
             Err(_) => {
                 logging::warn("filename.generate", "fallback reason=llm_request_failed");

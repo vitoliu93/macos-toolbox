@@ -1,16 +1,15 @@
 //! Shared engine for the `en` family: en (auto), en_w, en_t, en_x, en_r.
-use serde_json::{Value, json};
 use std::fs::OpenOptions;
 use std::io::{self, IsTerminal, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use crate::agent;
 use crate::is_zh::has_chinese;
-use crate::llm;
 use crate::logging;
 
 const WORD_PROMPT: &str = r#"你是一位母语级英语老师，服务对象是一位中文背景的程序员。用户输入一个英文单词或短语（可能是 phrasal verb、习语、搭配，可能带分词/过去式/被动形式），他想真正学会它。
@@ -117,8 +116,8 @@ const IMAGE_MODEL: &str = "gpt-5.6-luna";
 
 pub enum Payload {
     Text(String),
-    /// base64 bytes + mime type
-    Image(String, String),
+    /// Absolute path; pi reads the file and infers the MIME type.
+    Image(PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,38 +211,9 @@ fn image_path_arg(args: &[String]) -> Option<&str> {
     (known && Path::new(arg).is_file()).then_some(arg.as_str())
 }
 
-fn mime_for(path: &str) -> String {
-    let ext = Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("png")
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "jpg" | "jpeg" => "image/jpeg".to_owned(),
-        other => format!("image/{other}"),
-    }
-}
-
-fn read_image_file(path: &str) -> Result<Payload, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("Error: read {path}: {e}"))?;
-    Ok(Payload::Image(base64_encode(&bytes), mime_for(path)))
-}
-
-fn base64_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = u32::from_be_bytes([0, b[0], b[1], b[2]]);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(TABLE[(n >> (18 - 6 * i) & 0x3f) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
+/// pi resolves `@path` against its own cwd, so hand it an absolute one.
+fn absolute(path: &str) -> Result<PathBuf, String> {
+    std::fs::canonicalize(path).map_err(|e| format!("Error: read {path}: {e}"))
 }
 
 /// Entry point shared by all en-family binaries. `forced` = None means auto-route.
@@ -268,8 +238,8 @@ fn execute(forced: Option<Mode>) -> i32 {
     };
 
     let payload = if let Some(path) = image_path_arg(&arg_text) {
-        match read_image_file(path) {
-            Ok(p) => p,
+        match absolute(path) {
+            Ok(p) => Payload::Image(p),
             Err(e) => {
                 logging::error("input.read", &e);
                 eprintln!("{e}");
@@ -299,7 +269,7 @@ fn execute(forced: Option<Mode>) -> i32 {
     let mode = forced.unwrap_or_else(|| pick_mode(&payload));
     let payload_kind = match &payload {
         Payload::Text(text) => format!("text bytes={}", text.len()),
-        Payload::Image(image, mime) => format!("image mime={mime} base64_bytes={}", image.len()),
+        Payload::Image(path) => format!("image path={}", path.display()),
     };
     let mode_name = mode.name();
     logging::info(
@@ -309,14 +279,25 @@ fn execute(forced: Option<Mode>) -> i32 {
 
     let request = logging::operation("llm.request", format!("mode={mode_name}"));
     let spinner = Spinner::start_if_tty(mode);
-    let result = match &payload {
-        Payload::Text(text) => {
-            let system = mode.system_prompt();
-            llm::invoke_model(TEXT_MODEL, text, &system)
-        }
-        Payload::Image(..) => call_image(&payload, mode),
-    };
+    let system = mode.system_prompt();
+    let result = agent::run(&agent::Request {
+        model: match &payload {
+            Payload::Text(_) => TEXT_MODEL,
+            Payload::Image(_) => IMAGE_MODEL,
+        },
+        system: &system,
+        user: match &payload {
+            Payload::Text(text) => text,
+            Payload::Image(_) => mode.image_user_text(),
+        },
+        image: match &payload {
+            Payload::Text(_) => None,
+            Payload::Image(path) => Some(path.as_path()),
+        },
+    });
     spinner.stop();
+    // The clipboard image, if we materialized one, has served its purpose.
+    let _ = std::fs::remove_file(clipboard_image_path());
 
     match result {
         Ok(text) => {
@@ -581,98 +562,6 @@ fn append_log(payload: &Payload, response: &str, mode: Mode) -> Result<(), Strin
         .map_err(|e| format!("write {path}: {e}"))
 }
 
-/// Image requests: IMAGE_MODEL first, shared fallback model on failure (mirrors the text path).
-fn call_image(payload: &Payload, mode: Mode) -> Result<String, String> {
-    let send = |model: &str| -> Result<String, String> {
-        let config = llm::routed_config(model)?;
-        let body = build_request(&config.model, payload, mode, &config.extra);
-        call_api(&config.url, &config.api_key, &body)
-    };
-    match send(IMAGE_MODEL) {
-        Ok(text) => Ok(text),
-        Err(err) => {
-            logging::warn(
-                "llm.model",
-                &format!(
-                    "image via {IMAGE_MODEL} failed ({err}); falling back to {}",
-                    llm::FALLBACK_MODEL
-                ),
-            );
-            send(llm::FALLBACK_MODEL)
-        }
-    }
-}
-
-fn build_request(model: &str, payload: &Payload, mode: Mode, extra: &Value) -> String {
-    let user_content = match payload {
-        Payload::Text(t) => Value::String(t.clone()),
-        Payload::Image(b64, mime) => json!([
-            {"type": "text", "text": mode.image_user_text()},
-            {"type": "image_url", "image_url": {"url": format!("data:{mime};base64,{b64}")}}
-        ]),
-    };
-
-    let mut request = json!({
-        "model": model,
-        "messages": [
-            {"role": "system", "content": mode.system_prompt()},
-            {"role": "user", "content": user_content}
-        ]
-    });
-    if let (Some(target), Some(extra_map)) = (request.as_object_mut(), extra.as_object()) {
-        for (key, value) in extra_map {
-            target.insert(key.clone(), value.clone());
-        }
-    }
-    request.to_string()
-}
-
-fn call_api(url: &str, api_key: &str, body: &str) -> Result<String, String> {
-    let mut child = Command::new("curl")
-        .arg("-sS")
-        .arg("-X").arg("POST")
-        .arg(url)
-        .arg("-H").arg("Content-Type: application/json")
-        .arg("-H").arg(format!("Authorization: Bearer {}", api_key))
-        .arg("--data-binary").arg("@-")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Error: failed to spawn curl: {e}"))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(body.as_bytes())
-            .map_err(|e| format!("Error: failed to write to curl stdin: {e}"))?;
-    }
-
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("Error: curl failed: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(if stderr.is_empty() {
-            "Error: API request failed".to_owned()
-        } else {
-            stderr
-        });
-    }
-
-    let resp = String::from_utf8_lossy(&output.stdout).to_string();
-    let v: Value = serde_json::from_str(&resp)
-        .map_err(|_| format!("Error: invalid JSON response: {resp}"))?;
-
-    v.get("choices")
-        .and_then(|c| c.get(0))
-        .and_then(|c| c.get("message"))
-        .and_then(|m| m.get("content"))
-        .and_then(|c| c.as_str())
-        .map(str::to_owned)
-        .ok_or_else(|| format!("Error: unexpected response: {resp}"))
-}
-
 fn read_clipboard() -> Result<Option<Payload>, String> {
     let info_out = Command::new("osascript")
         .arg("-e").arg("clipboard info")
@@ -685,8 +574,8 @@ fn read_clipboard() -> Result<Option<Payload>, String> {
         || info.contains("«class PICT»")
         || info.contains("picture")
     {
-        if let Some(b64) = read_clipboard_image()? {
-            return Ok(Some(Payload::Image(b64, "image/png".to_owned())));
+        if let Some(path) = read_clipboard_image()? {
+            return Ok(Some(Payload::Image(path)));
         }
     }
 
@@ -703,18 +592,19 @@ fn read_clipboard() -> Result<Option<Payload>, String> {
     Ok(None)
 }
 
-fn read_clipboard_image() -> Result<Option<String>, String> {
-    let path = format!(
-        "{}/en_clip_{}.png",
-        std::env::temp_dir().display(),
-        std::process::id()
-    );
+/// Where a pasted image gets materialized. Removed once the request is done.
+fn clipboard_image_path() -> PathBuf {
+    std::env::temp_dir().join(format!("en_clip_{}.png", std::process::id()))
+}
+
+fn read_clipboard_image() -> Result<Option<PathBuf>, String> {
+    let path = clipboard_image_path();
 
     let save = Command::new("osascript")
         .arg("-e").arg("set the_data to (the clipboard as «class PNGf»)")
         .arg("-e").arg(format!(
             "set file_ref to open for access POSIX file \"{}\" with write permission",
-            path
+            path.display()
         ))
         .arg("-e").arg("set eof of file_ref to 0")
         .arg("-e").arg("write the_data to file_ref")
@@ -726,42 +616,15 @@ fn read_clipboard_image() -> Result<Option<String>, String> {
         return Ok(None);
     }
 
-    let b64_out = Command::new("base64")
-        .arg("-i").arg(&path)
-        .output()
-        .map_err(|e| format!("Error: base64 failed: {e}"))?;
-
-    let _ = std::fs::remove_file(&path);
-
-    if !b64_out.status.success() {
-        return Err("Error: base64 encoding failed".to_owned());
-    }
-
-    let b64: String = String::from_utf8_lossy(&b64_out.stdout)
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-
-    if b64.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(b64))
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.len() > 0 => Ok(Some(path)),
+        _ => Ok(None),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn base64_matches_reference() {
-        assert_eq!(base64_encode(b""), "");
-        assert_eq!(base64_encode(b"f"), "Zg==");
-        assert_eq!(base64_encode(b"fo"), "Zm8=");
-        assert_eq!(base64_encode(b"foo"), "Zm9v");
-        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
-        assert_eq!(base64_encode(&[0xff, 0xfe, 0xfd]), "//79");
-    }
 
     #[test]
     fn mode_routing() {
@@ -778,10 +641,7 @@ mod tests {
         // Chinese goes to translate; en_x forces Expr instead.
         assert_eq!(pick_mode(&text("今天天气不错")), Mode::Translate);
         // Images route themselves after OCR.
-        assert_eq!(
-            pick_mode(&Payload::Image("b64".to_owned(), "image/png".to_owned())),
-            Mode::Auto
-        );
+        assert_eq!(pick_mode(&Payload::Image(PathBuf::from("x.png"))), Mode::Auto);
     }
 
     #[test]
