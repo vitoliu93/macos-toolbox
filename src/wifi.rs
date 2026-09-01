@@ -1,10 +1,10 @@
+use crate::logging;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{self, Command};
 use std::thread;
 use std::time::Duration;
-use crate::logging;
 
 #[derive(Clone, Debug)]
 pub struct NetworkSignal {
@@ -70,10 +70,7 @@ pub fn available_networks() -> Result<Vec<NetworkSignal>, String> {
         return Err(message);
     }
 
-    let output = match Command::new("swift")
-        .arg(&swift_path)
-        .output()
-    {
+    let output = match Command::new("swift").arg(&swift_path).output() {
         Ok(output) => output,
         Err(err) => {
             let message = format!("ERROR: Failed to run Wi-Fi scan - {err}");
@@ -332,7 +329,11 @@ do {
 }
 
 fn temp_swift_path() -> PathBuf {
-    env::temp_dir().join(format!("wifi-scan-{}-{}.swift", process::id(), unique_suffix()))
+    env::temp_dir().join(format!(
+        "wifi-scan-{}-{}.swift",
+        process::id(),
+        unique_suffix()
+    ))
 }
 
 fn unique_suffix() -> u128 {

@@ -299,8 +299,7 @@ fn fetch_x_article(status_id: &str) -> Result<Option<XArticle>, String> {
         "fetch.x.article",
         &format!("start status_id_digits={}", status_id.len()),
     );
-    let key = std::env::var("X_API_KEY")
-        .map_err(|_| "Error: X_API_KEY is not set".to_owned())?;
+    let key = std::env::var("X_API_KEY").map_err(|_| "Error: X_API_KEY is not set".to_owned())?;
     let response = curl_text(
         Command::new("curl")
             .arg("-sS")

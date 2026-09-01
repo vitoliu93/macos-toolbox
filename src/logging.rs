@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const MAX_DETAIL_CHARS: usize = 500;
 const API_KEY_ENV_VARS: &[&str] = &[
     "CEREBRAS_API_KEY",
+    "DASHSCOPE_API_KEY",
     "DEEPSEEK_API_KEY",
     "GEMINI_API_KEY",
     "JINA_API_KEY",
@@ -256,7 +257,7 @@ fn redact_bearer_tokens(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{redact_bearer_tokens, sanitize, strip_log_flags, MAX_DETAIL_CHARS};
+    use super::{MAX_DETAIL_CHARS, redact_bearer_tokens, sanitize, strip_log_flags};
 
     #[test]
     fn strips_log_flags_from_args() {

@@ -28,7 +28,13 @@ pub struct Route {
 }
 
 pub fn model_route(model: &str) -> Result<Route, String> {
-    let route = |provider, model_id, thinking| Ok(Route { provider, model_id, thinking });
+    let route = |provider, model_id, thinking| {
+        Ok(Route {
+            provider,
+            model_id,
+            thinking,
+        })
+    };
     match model {
         "deepseek-v4-flash" => route("deepseek", "deepseek-v4-flash", None),
         "gemini-3.1-flash-lite-preview" => route("google", "gemini-3.1-flash-lite-preview", None),
@@ -140,7 +146,9 @@ fn spawn_pi(route: &Route, req: &Request) -> Result<String, String> {
         return Err(message);
     }
 
-    let text = String::from_utf8_lossy(&output.stdout).trim_end().to_owned();
+    let text = String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_owned();
     if text.is_empty() {
         let message = "Error: pi returned no output".to_owned();
         operation.failure("empty_response");

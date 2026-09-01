@@ -38,9 +38,5 @@ fn execute() -> i32 {
         print!("{label}");
     }
 
-    if label == "zh" {
-        0
-    } else {
-        1
-    }
+    if label == "zh" { 0 } else { 1 }
 }

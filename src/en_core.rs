@@ -207,7 +207,10 @@ impl Mode {
 fn image_path_arg(args: &[String]) -> Option<&str> {
     let [arg] = args else { return None };
     let ext = Path::new(arg).extension()?.to_str()?.to_ascii_lowercase();
-    let known = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "heic");
+    let known = matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "heic"
+    );
     (known && Path::new(arg).is_file()).then_some(arg.as_str())
 }
 
@@ -411,7 +414,11 @@ fn section_body(response: &str, header: &str) -> Option<String> {
         }
     }
     let joined = lines.join("\n").trim().to_owned();
-    if joined.is_empty() { None } else { Some(joined) }
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
 }
 
 fn copy_to_pasteboard(text: &str) -> Result<(), String> {
@@ -469,10 +476,7 @@ fn render_output(document: &str) {
         return;
     }
 
-    let child = Command::new("glow")
-        .arg("-")
-        .stdin(Stdio::piped())
-        .spawn();
+    let child = Command::new("glow").arg("-").stdin(Stdio::piped()).spawn();
 
     match child {
         Ok(mut c) => {
@@ -495,7 +499,10 @@ struct Spinner {
 impl Spinner {
     fn start_if_tty(mode: Mode) -> Self {
         if !io::stderr().is_terminal() {
-            return Self { stop: None, handle: None };
+            return Self {
+                stop: None,
+                handle: None,
+            };
         }
         let label = mode.spinner_label();
         let stop = Arc::new(AtomicBool::new(false));
@@ -512,7 +519,10 @@ impl Spinner {
             eprint!("\r\x1b[2K");
             let _ = io::stderr().flush();
         });
-        Self { stop: Some(stop), handle: Some(handle) }
+        Self {
+            stop: Some(stop),
+            handle: Some(handle),
+        }
     }
 
     fn stop(mut self) {
@@ -564,7 +574,8 @@ fn append_log(payload: &Payload, response: &str, mode: Mode) -> Result<(), Strin
 
 fn read_clipboard() -> Result<Option<Payload>, String> {
     let info_out = Command::new("osascript")
-        .arg("-e").arg("clipboard info")
+        .arg("-e")
+        .arg("clipboard info")
         .output()
         .map_err(|e| format!("Error: osascript failed: {e}"))?;
     let info = String::from_utf8_lossy(&info_out.stdout).to_string();
@@ -601,14 +612,19 @@ fn read_clipboard_image() -> Result<Option<PathBuf>, String> {
     let path = clipboard_image_path();
 
     let save = Command::new("osascript")
-        .arg("-e").arg("set the_data to (the clipboard as «class PNGf»)")
-        .arg("-e").arg(format!(
+        .arg("-e")
+        .arg("set the_data to (the clipboard as «class PNGf»)")
+        .arg("-e")
+        .arg(format!(
             "set file_ref to open for access POSIX file \"{}\" with write permission",
             path.display()
         ))
-        .arg("-e").arg("set eof of file_ref to 0")
-        .arg("-e").arg("write the_data to file_ref")
-        .arg("-e").arg("close access file_ref")
+        .arg("-e")
+        .arg("set eof of file_ref to 0")
+        .arg("-e")
+        .arg("write the_data to file_ref")
+        .arg("-e")
+        .arg("close access file_ref")
         .output()
         .map_err(|e| format!("Error: osascript image save failed: {e}"))?;
 
@@ -641,7 +657,10 @@ mod tests {
         // Chinese goes to translate; en_x forces Expr instead.
         assert_eq!(pick_mode(&text("今天天气不错")), Mode::Translate);
         // Images route themselves after OCR.
-        assert_eq!(pick_mode(&Payload::Image(PathBuf::from("x.png"))), Mode::Auto);
+        assert_eq!(
+            pick_mode(&Payload::Image(PathBuf::from("x.png"))),
+            Mode::Auto
+        );
     }
 
     #[test]

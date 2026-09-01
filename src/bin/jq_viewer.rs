@@ -70,10 +70,7 @@ fn execute() -> i32 {
 
     match serde_json::to_string_pretty(&json) {
         Ok(formatted) => {
-            vito_bin::logging::info(
-                "json.format",
-                &format!("success bytes={}", formatted.len()),
-            );
+            vito_bin::logging::info("json.format", &format!("success bytes={}", formatted.len()));
             println!("{formatted}")
         }
         Err(err) => {

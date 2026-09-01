@@ -1,3 +1,4 @@
+use crate::logging;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -6,7 +7,6 @@ use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::time::{SystemTime, UNIX_EPOCH};
-use crate::logging;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunningApp {
@@ -111,7 +111,10 @@ pub fn read_targets(args: &[String]) -> Result<Vec<String>, String> {
 }
 
 pub fn quit_apps(targets: &[String]) -> Result<(), String> {
-    logging::info("apps.quit.resolve", &format!("target_count={}", targets.len()));
+    logging::info(
+        "apps.quit.resolve",
+        &format!("target_count={}", targets.len()),
+    );
     let groups = available_groups(running_processes()?);
     let by_name = groups
         .into_iter()
@@ -137,13 +140,11 @@ pub fn quit_apps(targets: &[String]) -> Result<(), String> {
     }
 
     if !missing.is_empty() {
-        return Err(
-            missing
-                .into_iter()
-                .map(|target| format!("Error: app not found: {target}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
+        return Err(missing
+            .into_iter()
+            .map(|target| format!("Error: app not found: {target}"))
+            .collect::<Vec<_>>()
+            .join("\n"));
     }
 
     swift_output("quit", &quit_targets).map(|_| ())
@@ -391,8 +392,8 @@ fn swift_output(command: &str, args: &[String]) -> Result<String, String> {
 }
 
 fn parse_running_processes(output: &str) -> Result<Vec<RunningProcess>, String> {
-    let value: Value = serde_json::from_str(output)
-        .map_err(|err| format!("Error: invalid app list: {err}"))?;
+    let value: Value =
+        serde_json::from_str(output).map_err(|err| format!("Error: invalid app list: {err}"))?;
     let entries = value
         .as_array()
         .ok_or_else(|| "Error: invalid app list".to_owned())?;
@@ -557,9 +558,8 @@ fn unique_suffix() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActivationPolicy, RunningProcess, app_name_from_path, available_groups,
-        group_processes, outermost_app_path, parse_running_processes, primary_process,
-        push_target,
+        ActivationPolicy, RunningProcess, app_name_from_path, available_groups, group_processes,
+        outermost_app_path, parse_running_processes, primary_process, push_target,
     };
     use std::collections::HashSet;
 
@@ -586,8 +586,7 @@ mod tests {
 
     #[test]
     fn finds_outermost_app_path() {
-        let path =
-            "/Applications/WeChat.app/Contents/Frameworks/WeChatAppEx Helper.app/Contents/MacOS/Helper";
+        let path = "/Applications/WeChat.app/Contents/Frameworks/WeChatAppEx Helper.app/Contents/MacOS/Helper";
         assert_eq!(
             outermost_app_path(path).as_deref(),
             Some("/Applications/WeChat.app")
@@ -630,21 +629,28 @@ mod tests {
                 102,
                 ActivationPolicy::Accessory,
                 Some("/Applications/WeChat.app"),
-                Some("/Applications/WeChat.app/Contents/Frameworks/WeChatAppEx Helper.app/Contents/MacOS/WeChatAppEx Helper"),
+                Some(
+                    "/Applications/WeChat.app/Contents/Frameworks/WeChatAppEx Helper.app/Contents/MacOS/WeChatAppEx Helper",
+                ),
             ),
             process(
                 "WeChatAppEx Helper (Renderer)",
                 103,
                 ActivationPolicy::Accessory,
                 Some("/Applications/WeChat.app"),
-                Some("/Applications/WeChat.app/Contents/Frameworks/WeChatAppEx Helper.app/Contents/MacOS/WeChatAppEx Helper"),
+                Some(
+                    "/Applications/WeChat.app/Contents/Frameworks/WeChatAppEx Helper.app/Contents/MacOS/WeChatAppEx Helper",
+                ),
             ),
         ]);
 
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].display_name, "WeChat");
         assert_eq!(groups[0].processes.len(), 3);
-        assert_eq!(primary_process(&groups[0]).map(|process| process.pid), Some(101));
+        assert_eq!(
+            primary_process(&groups[0]).map(|process| process.pid),
+            Some(101)
+        );
     }
 
     #[test]
@@ -696,7 +702,9 @@ mod tests {
                 402,
                 ActivationPolicy::Accessory,
                 Some("/Applications/WeChat.app"),
-                Some("/Applications/WeChat.app/Contents/Frameworks/WeChatAppEx Helper.app/Contents/MacOS/WeChatAppEx Helper"),
+                Some(
+                    "/Applications/WeChat.app/Contents/Frameworks/WeChatAppEx Helper.app/Contents/MacOS/WeChatAppEx Helper",
+                ),
             ),
             process(
                 "Cursor",
@@ -730,21 +738,28 @@ mod tests {
                 502,
                 ActivationPolicy::Accessory,
                 Some("/Applications/Bob.app"),
-                Some("/Applications/Bob.app/Contents/Frameworks/Bob Networking.app/Contents/MacOS/Bob Networking"),
+                Some(
+                    "/Applications/Bob.app/Contents/Frameworks/Bob Networking.app/Contents/MacOS/Bob Networking",
+                ),
             ),
             process(
                 "Bob Graphics and Media",
                 503,
                 ActivationPolicy::Accessory,
                 Some("/Applications/Bob.app"),
-                Some("/Applications/Bob.app/Contents/Frameworks/Bob Graphics and Media.app/Contents/MacOS/Bob Graphics and Media"),
+                Some(
+                    "/Applications/Bob.app/Contents/Frameworks/Bob Graphics and Media.app/Contents/MacOS/Bob Graphics and Media",
+                ),
             ),
         ]);
 
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].display_name, "Bob");
         assert_eq!(groups[0].processes.len(), 3);
-        assert_eq!(primary_process(&groups[0]).map(|process| process.pid), Some(501));
+        assert_eq!(
+            primary_process(&groups[0]).map(|process| process.pid),
+            Some(501)
+        );
     }
 
     #[test]

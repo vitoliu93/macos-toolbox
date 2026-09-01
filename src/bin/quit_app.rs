@@ -19,7 +19,10 @@ fn execute() -> i32 {
         }
     };
 
-    vito_bin::logging::info("apps.quit", &format!("start target_count={}", targets.len()));
+    vito_bin::logging::info(
+        "apps.quit",
+        &format!("start target_count={}", targets.len()),
+    );
     match vito_bin::apps::quit_apps(&targets) {
         Ok(()) => {
             vito_bin::logging::info("apps.quit", "success");
