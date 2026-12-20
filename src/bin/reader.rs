@@ -67,7 +67,7 @@ fn execute() -> i32 {
         );
         clean_content_or_original(raw_content, |content| {
             let result = agent::run(&agent::Request {
-                model: "deepseek-v4-flash",
+                model: "glm-5.3-flash",
                 system: CLEAN_SYSTEM_PROMPT,
                 user: content,
                 image: None,

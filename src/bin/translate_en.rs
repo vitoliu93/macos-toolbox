@@ -24,7 +24,7 @@ fn execute() -> i32 {
         &format!("input_bytes={}", input.user_prompt.len()),
     );
     match vito_bin::agent::run(&vito_bin::agent::Request {
-        model: "deepseek-v4-flash",
+        model: "glm-5.3-flash",
         system: SYSTEM_PROMPT,
         user: &input.user_prompt,
         image: None,

@@ -16,8 +16,8 @@ pub struct Request<'a> {
 }
 
 /// Every model falls back here when its own provider fails.
-pub const FALLBACK_MODEL: &str = "kimi-k3";
-const FALLBACK_PROVIDER: &str = "moonshotai-cn";
+pub const FALLBACK_MODEL: &str = "gpt-5.6-luna";
+const FALLBACK_PROVIDER: &str = "openrouter";
 
 #[derive(Debug)]
 pub struct Route {
@@ -38,10 +38,11 @@ pub fn model_route(model: &str) -> Result<Route, String> {
     match model {
         "deepseek-v4-flash" => route("deepseek", "deepseek-v4-flash", None),
         "gemini-3.1-flash-lite-preview" => route("google", "gemini-3.1-flash-lite-preview", None),
+        "glm-5.3-flash" => route("zhipu", "glm-5.3-flash", None),
         "gpt-5.6-luna" => route("openrouter", "openai/gpt-5.6-luna", None),
-        "kimi-k3" => route(FALLBACK_PROVIDER, "kimi-k3", Some("off")),
+        "kimi-k3" => route("moonshotai-cn", "kimi-k3", Some("off")),
         _ => Err(format!(
-            "Unknown model: {model}. Available models: deepseek-v4-flash, gemini-3.1-flash-lite-preview, gpt-5.6-luna, kimi-k3"
+            "Unknown model: {model}. Available models: deepseek-v4-flash, gemini-3.1-flash-lite-preview, glm-5.3-flash, gpt-5.6-luna, kimi-k3"
         )),
     }
 }
@@ -204,13 +205,22 @@ mod tests {
         assert_eq!(flash.model_id, "deepseek-v4-flash");
         assert_eq!(flash.thinking, None);
 
-        let luna = model_route("gpt-5.6-luna").unwrap();
-        assert_eq!(luna.provider, "openrouter");
-        assert_eq!(luna.model_id, "openai/gpt-5.6-luna");
+        let glm = model_route("glm-5.3-flash").unwrap();
+        assert_eq!(glm.provider, "zhipu");
+        assert_eq!(glm.model_id, "glm-5.3-flash");
+        assert_eq!(glm.thinking, None);
 
+        let kimi = model_route("kimi-k3").unwrap();
+        assert_eq!(kimi.provider, "moonshotai-cn");
+        assert_eq!(kimi.thinking, Some("off"));
+
+        // The fallback is luna; every other model retries here when its provider fails.
+        assert_eq!(FALLBACK_MODEL, "gpt-5.6-luna");
         let fallback = model_route(FALLBACK_MODEL).unwrap();
         assert_eq!(fallback.provider, FALLBACK_PROVIDER);
-        assert_eq!(fallback.thinking, Some("off"));
+        assert_eq!(fallback.provider, "openrouter");
+        assert_eq!(fallback.model_id, "openai/gpt-5.6-luna");
+        assert_eq!(fallback.thinking, None);
     }
 
     #[test]

@@ -111,8 +111,8 @@ const REWRITE_PROMPT: &str = r#"你是一位母语级英语教练，服务对象
 
 如果输入是图片，先默默识别图中的英文，再按上面格式输出，不要提及"图片"或 OCR 过程。"#;
 
-const TEXT_MODEL: &str = "deepseek-v4-flash";
-const IMAGE_MODEL: &str = "gpt-5.6-luna";
+const TEXT_MODEL: &str = "glm-5.3-flash";
+const IMAGE_MODEL: &str = "glm-5.3-flash";
 
 pub enum Payload {
     Text(String),
