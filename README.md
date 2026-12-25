@@ -40,7 +40,7 @@ cargo build --release
 Add `target/release` directly to your `PATH` (for example in `~/.zshrc`):
 
 ```bash
-export PATH="$HOME/bin/target/release:$PATH"
+export PATH="$HOME/Desktop/Projects/macos-toolbox/target/release:$PATH"
 ```
 
 ## Quick Examples
